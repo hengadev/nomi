@@ -1,0 +1,203 @@
+// API client + shared response types for Nomi's backend.
+//
+// These mirror the JSON shapes produced by the Go handlers in
+// internal/generation/handler.go and internal/query/handler.go. Keeping them in
+// one place means the new-request form and the article detail view agree on the
+// contract.
+
+export type Platform = 'linkedin' | 'x';
+export type Approval = 'pending' | 'approved' | 'rejected';
+
+export interface Suggestion {
+	id: number;
+	requestId: number;
+	platform: Platform;
+	body: string;
+	approval: Approval;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface GenerationRequest {
+	id: number;
+	articleId: number;
+	platforms: Platform[];
+	createdAt: string;
+}
+
+export interface RequestWithSuggestions extends GenerationRequest {
+	suggestions: Suggestion[];
+}
+
+export interface Article {
+	id: number;
+	url: string;
+	title: string;
+	content: string;
+	createdAt: string;
+}
+
+export interface ArticleDetail {
+	article: Article;
+	requests: RequestWithSuggestions[];
+}
+
+/** One row of the history list (GET /api/articles): an article that has had at
+ * least one Content Generation Request, plus an aggregated summary. Body text
+ * is intentionally absent — the list is an index into the detail view. */
+export interface ArticleSummary {
+	id: number;
+	url: string;
+	title: string;
+	createdAt: string;
+	requestCount: number;
+	suggestionTotal: number;
+	approvedCount: number;
+	rejectedCount: number;
+	pendingCount: number;
+	platforms: Platform[];
+	lastActivityAt: string;
+}
+
+/** The history list response: every article that has ever had a Content
+ * Generation Request run against it, each appearing once regardless of how many
+ * requests it has, ordered most-recent-activity first. */
+export interface ArticleHistory {
+	articles: ArticleSummary[];
+}
+
+export interface CreateGenerationResponse {
+	articleId: number;
+	request: GenerationRequest;
+	suggestions: Suggestion[];
+}
+
+export interface CreateGenerationInput {
+	articleUrl: string;
+	articleContent: string;
+	platforms: Platform[];
+}
+
+/** Input for the regeneration flow: a new Content Generation Request against an
+ * article that already exists, optionally scoped to a subset of platforms. */
+export interface RegenerateInput {
+	articleId: number;
+	platforms: Platform[];
+}
+
+async function readError(res: Response, fallback: string): Promise<string> {
+	try {
+		const data = (await res.json()) as { error?: unknown };
+		if (typeof data?.error === 'string' && data.error.length > 0) return data.error;
+	} catch {
+		// not JSON — fall through
+	}
+	return `${fallback} (${res.status})`;
+}
+
+/** POST /api/generation-requests for the new-article flow. */
+export async function createGenerationRequest(
+	input: CreateGenerationInput
+): Promise<CreateGenerationResponse> {
+	const res = await fetch('/api/generation-requests', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(input)
+	});
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to generate suggestions'));
+	}
+	return (await res.json()) as CreateGenerationResponse;
+}
+
+/** POST /api/generation-requests for the regeneration flow (articleId present).
+ * Creates a NEW Content Generation Request against an existing article,
+ * optionally scoped to a subset of platforms. Earlier requests and their
+ * suggestions are left untouched; the new request's suggestions are added
+ * alongside them. An unknown article id rejects with a clear error and creates
+ * nothing. */
+export async function regenerateSuggestions(
+	input: RegenerateInput
+): Promise<CreateGenerationResponse> {
+	const res = await fetch('/api/generation-requests', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(input)
+	});
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to regenerate suggestions'));
+	}
+	return (await res.json()) as CreateGenerationResponse;
+}
+
+/** Fetch the nested article-detail read model. Uses the provided `fetch` so it
+ * works correctly under SvelteKit SSR/load. */
+export async function fetchArticleDetail(
+	id: string | number,
+	fetchFn: typeof fetch
+): Promise<ArticleDetail> {
+	const res = await fetchFn(`/api/articles/${id}`);
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to load article'), {
+			cause: { status: res.status }
+		});
+	}
+	return (await res.json()) as ArticleDetail;
+}
+
+/** GET /api/articles — the history list. Returns every article that has had at
+ * least one Content Generation Request, each summarized and appearing once
+ * regardless of how many requests (including regenerations) it has. The read is
+ * live, so newly created articles/requests appear without a server restart.
+ * Uses the provided `fetch` so it works under SvelteKit SSR/load. */
+export async function fetchArticleHistory(fetchFn: typeof fetch): Promise<ArticleHistory> {
+	const res = await fetchFn('/api/articles');
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to load history'), {
+			cause: { status: res.status }
+		});
+	}
+	return (await res.json()) as ArticleHistory;
+}
+
+/** PUT /api/suggestions/{id}/text — overwrites a Post Suggestion's body in
+ * place. The backend forces approval back to "pending" in the same operation
+ * (approval is a judgment about specific wording), so the returned suggestion
+ * always carries approval = 'pending'. */
+export async function updateSuggestionText(id: number, body: string): Promise<Suggestion> {
+	const res = await fetch(`/api/suggestions/${id}/text`, {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ body })
+	});
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to save suggestion'));
+	}
+	return (await res.json()) as Suggestion;
+}
+
+/** PUT /api/suggestions/{id}/approval — records the user's review decision on
+ * a single Post Suggestion. Independent per suggestion: setting it never
+ * affects siblings (two suggestions for the same platform can both be
+ * approved), and it never modifies the suggestion's body. Returns the updated
+ * suggestion, whose body is unchanged. */
+export async function setSuggestionApproval(id: number, approval: Approval): Promise<Suggestion> {
+	const res = await fetch(`/api/suggestions/${id}/approval`, {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ approval })
+	});
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to update approval'));
+	}
+	return (await res.json()) as Suggestion;
+}
+
+export const PLATFORMS: { value: Platform; label: string; hint: string }[] = [
+	{ value: 'linkedin', label: 'LinkedIn', hint: 'Longer, professional tone' },
+	{ value: 'x', label: 'X', hint: 'Short, single post, punchy' }
+];
+
+export function platformLabel(p: Platform): string {
+	return PLATFORMS.find((x) => x.value === p)?.label ?? p;
+}
