@@ -1,0 +1,19 @@
+# Go
+/bin/
+/api
+*.exe
+*.test
+*.out
+go.work.sum
+
+# SQLite — the local database file and its WAL/SHM sidecars live under data/
+/data/*.db
+/data/*.db-*
+/data/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
