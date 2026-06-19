@@ -1,0 +1,123 @@
+// Command api is the Nomi backend. It loads config, opens (and migrates) the
+// local SQLite database, wires the article / suggestion / generation modules
+// together with the cross-module query view, and serves the HTTP API.
+//
+// Module wiring is the composition root: each module is constructed here and
+// given only the exported interfaces it needs, so no module imports another
+// module's internals.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"nomi/internal/article"
+	"nomi/internal/generation"
+	"nomi/internal/query"
+	"nomi/internal/shared/config"
+	"nomi/internal/shared/db"
+	"nomi/internal/suggestion"
+)
+
+func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
+	log.Printf("starting nomi api: %s", cfg)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	database, err := db.Open(ctx, cfg.DBPath)
+	if err != nil {
+		log.Fatalf("db: %v", err)
+	}
+	defer database.Close()
+
+	// --- Module wiring (composition root) ---------------------------------
+	articleModule := article.New(database)
+	suggestionModule := suggestion.New(database)
+	ollama := generation.NewHTTPClient(cfg.OllamaHost, cfg.OllamaModel)
+	generationModule := generation.New(
+		database,
+		articleModule.Writer(),
+		articleModule.Reader(),
+		suggestionModule.Store(),
+		ollama,
+	)
+	view := query.New(
+		articleModule.Reader(),
+		generationModule.RequestReader(),
+		suggestionModule.Store(),
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", healthHandler(database))
+	generation.NewHandler(generationModule.Service()).Register(mux)
+	query.NewHandler(view).Register(mux)
+	suggestion.NewHandler(suggestionModule.Store()).Register(mux)
+
+	server := &http.Server{
+		Addr:              cfg.ServerAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		<-ctx.Done()
+		log.Printf("shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+	}()
+
+	log.Printf("listening on %s", cfg.ServerAddr)
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatalf("server: %v", err)
+	}
+}
+
+// healthHandler reports process liveness and database reachability. The
+// frontend dev server proxies GET /api/health to this route, so it doubles as
+// the proof that the proxy wiring works.
+func healthHandler(database *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		dbOk := true
+		if err := database.PingContext(r.Context()); err != nil {
+			dbOk = false
+			log.Printf("health: db ping failed: %v", err)
+		}
+
+		status := http.StatusOK
+		if !dbOk {
+			status = http.StatusServiceUnavailable
+		}
+		w.WriteHeader(status)
+
+		resp := map[string]any{
+			"status": map[string]string{
+				"server": "ok",
+				"db":     ternary(dbOk, "ok", "degraded"),
+			},
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}
+}
+
+func ternary(cond bool, a, b string) string {
+	if cond {
+		return a
+	}
+	return b
+}
