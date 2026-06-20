@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { mode, toggleMode } from 'mode-watcher';
 	import { goto } from '$app/navigation';
+	import Sun from '@lucide/svelte/icons/sun';
+	import Moon from '@lucide/svelte/icons/moon';
 	import * as Button from '$lib/components/ui/button/index.js';
 	import * as Card from '$lib/components/ui/card/index.js';
 	import * as Input from '$lib/components/ui/input/index.js';
@@ -71,8 +73,17 @@
 		</div>
 		<div class="flex items-center gap-2">
 			<Button.Button variant="outline" size="sm" href="/articles">History</Button.Button>
-			<Button.Button variant="ghost" size="sm" onclick={toggleMode}>
-				{#if mode.current === 'dark'}Switch to light{:else}Switch to dark{/if}
+			<Button.Button
+				variant="ghost"
+				size="icon-sm"
+				onclick={toggleMode}
+				aria-label={mode.current === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+			>
+				{#if mode.current === 'dark'}
+					<Sun class="size-4" />
+				{:else}
+					<Moon class="size-4" />
+				{/if}
 			</Button.Button>
 		</div>
 	</header>
