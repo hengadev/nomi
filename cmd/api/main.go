@@ -21,6 +21,7 @@ import (
 
 	"nomi/internal/article"
 	"nomi/internal/generation"
+	"nomi/internal/inspiration"
 	"nomi/internal/query"
 	"nomi/internal/shared/config"
 	"nomi/internal/shared/db"
@@ -54,6 +55,10 @@ func main() {
 		suggestionModule.Store(),
 		ollama,
 	)
+	// Content Suggestions share the same Ollama instance but are their own
+	// module: they have no Article input and persist nothing, so the module
+	// owns only an adapter and a validating service (no repository, no db).
+	inspirationModule := inspiration.New(cfg.OllamaHost, cfg.OllamaModel)
 	view := query.New(
 		articleModule.Reader(),
 		generationModule.RequestReader(),
@@ -63,6 +68,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(database))
 	generation.NewHandler(generationModule.Service()).Register(mux)
+	inspiration.NewHandler(inspirationModule.Service()).Register(mux)
 	query.NewHandler(view).Register(mux)
 	suggestion.NewHandler(suggestionModule.Store()).Register(mux)
 

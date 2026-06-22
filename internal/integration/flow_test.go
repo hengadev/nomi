@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 
 	"nomi/internal/article"
 	"nomi/internal/generation"
+	"nomi/internal/inspiration"
 	"nomi/internal/query"
 	"nomi/internal/shared/db"
 	"nomi/internal/shared/platform"
@@ -48,10 +50,39 @@ func (s *stubOllama) GenerateCandidates(ctx context.Context, p platform.Platform
 	return out, nil
 }
 
+// inspirationStub is a deterministic stand-in for the Content Suggestion Ollama
+// adapter. By default it returns a valid batch (BatchSize distinct, non-empty
+// suggestions spread across all four types); tests override out/err to drive
+// the service's validation and failure branches through the wired handler.
+type inspirationStub struct {
+	override bool // when true, return out verbatim (no count fixing)
+	out      []inspiration.Suggestion
+	err      error
+}
+
+func (s *inspirationStub) GenerateSuggestions(ctx context.Context) ([]inspiration.Suggestion, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.override {
+		return append([]inspiration.Suggestion(nil), s.out...), nil
+	}
+	types := inspiration.AllTypes()
+	out := make([]inspiration.Suggestion, inspiration.BatchSize)
+	for i := range out {
+		out[i] = inspiration.Suggestion{
+			Text: fmt.Sprintf("content idea %d", i+1),
+			Type: types[i%len(types)],
+		}
+	}
+	return out, nil
+}
+
 type harness struct {
 	mux    *http.ServeMux
 	db     *sql.DB
 	ollama *stubOllama
+	insp   *inspirationStub
 }
 
 func newHarness(t *testing.T) *harness {
@@ -67,6 +98,7 @@ func newHarness(t *testing.T) *harness {
 	store := suggestion.NewRepo(conn)
 	requests := generation.NewRepo(conn)
 	ollama := &stubOllama{}
+	insp := &inspirationStub{}
 	// The article repo implements both Reader and Writer; the same value is
 	// wired into both roles, exactly as the composition root does.
 	svc := generation.NewService(requests, articles, articles, store, ollama)
@@ -74,10 +106,14 @@ func newHarness(t *testing.T) *harness {
 
 	mux := http.NewServeMux()
 	generation.NewHandler(svc).Register(mux)
+	// Content Suggestions share the mux but are their own module: no Article,
+	// no persistence. The same stub value backs the service, exactly as the
+	// composition root wires the real adapter.
+	inspiration.NewHandler(inspiration.NewService(insp)).Register(mux)
 	query.NewHandler(view).Register(mux)
 	suggestion.NewHandler(store).Register(mux)
 
-	return &harness{mux: mux, db: conn, ollama: ollama}
+	return &harness{mux: mux, db: conn, ollama: ollama, insp: insp}
 }
 
 func (h *harness) do(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
@@ -1140,6 +1176,130 @@ func TestContentInbox_EditRePendsSurfaces(t *testing.T) {
 	}
 	if entry.Suggestions[0].Approval != "pending" {
 		t.Errorf("re-pended suggestion approval = %q, want pending", entry.Suggestions[0].Approval)
+	}
+}
+
+// --- Content Suggestions -------------------------------------------------
+
+// contentSuggestionResponse mirrors inspiration.generateResponse. Each item
+// carries its text and its type discriminant; the wired test asserts the type
+// is one of the four known kinds.
+type contentSuggestionResponse struct {
+	Suggestions []struct {
+		Text string `json:"text"`
+		Type string `json:"type"`
+	} `json:"suggestions"`
+}
+
+// TestContentSuggestions_ReturnsBatch is the headline acceptance criterion for
+// this issue, end to end through the wired handler: POST /api/content-suggestions
+// returns a flat batch of distinct Content Suggestion strings with no Article
+// input, and persists nothing — there is no Content Suggestion table to write,
+// and the existing Post Suggestion / request tables are likewise untouched by a
+// Content Suggestion call.
+func TestContentSuggestions_ReturnsBatch(t *testing.T) {
+	h := newHarness(t)
+
+	rec := h.do(t, http.MethodPost, "/api/content-suggestions", map[string]any{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var body contentSuggestionResponse
+	decode(t, rec, &body)
+	if len(body.Suggestions) != inspiration.BatchSize {
+		t.Fatalf("expected %d suggestions, got %d (%v)", inspiration.BatchSize, len(body.Suggestions), body.Suggestions)
+	}
+	validTypes := map[string]bool{}
+	for _, ty := range inspiration.AllTypes() {
+		validTypes[string(ty)] = true
+	}
+	seen := map[string]struct{}{}
+	for i, s := range body.Suggestions {
+		if s.Text == "" {
+			t.Errorf("suggestion %d text is empty", i)
+		}
+		if !validTypes[s.Type] {
+			t.Errorf("suggestion %d type = %q, want one of the four known kinds", i, s.Type)
+		}
+		if _, ok := seen[s.Text]; ok {
+			t.Errorf("suggestion %d %q is a duplicate", i, s.Text)
+		}
+		seen[s.Text] = struct{}{}
+	}
+
+	// Nothing is persisted by a Content Suggestion call: no Post Suggestions or
+	// Content Generation Requests exist (the two persistence points in the
+	// system), proving the "persists nothing" criterion at the wired level.
+	var sugCount, reqCount int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM post_suggestions`).Scan(&sugCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM content_generation_requests`).Scan(&reqCount); err != nil {
+		t.Fatal(err)
+	}
+	if sugCount != 0 || reqCount != 0 {
+		t.Fatalf("content-suggestion call must persist nothing: suggestions=%d requests=%d", sugCount, reqCount)
+	}
+}
+
+// TestContentSuggestions_FailureReturns500 proves the error contract at the
+// wired level: when generation fails (Ollama down, here), the endpoint answers
+// a clear 500 with a non-empty error message, so the frontend can surface it
+// and keep the previous batch visible.
+func TestContentSuggestions_FailureReturns500(t *testing.T) {
+	h := newHarness(t)
+	h.insp.err = errors.New("ollama: connection refused")
+
+	rec := h.do(t, http.MethodPost, "/api/content-suggestions", map[string]any{})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on generation failure, got %d %s", rec.Code, rec.Body.String())
+	}
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	decode(t, rec, &errBody)
+	if errBody.Error == "" {
+		t.Fatal("expected a clear error message")
+	}
+}
+
+// TestContentSuggestions_RejectsDuplicateBatch confirms a malformed batch (a
+// duplicate) is rejected with a clear 500 through the wired handler, rather
+// than silently shipped to the frontend.
+func TestContentSuggestions_RejectsDuplicateBatch(t *testing.T) {
+	h := newHarness(t)
+	dup := make([]inspiration.Suggestion, inspiration.BatchSize)
+	for i := range dup {
+		dup[i] = inspiration.Suggestion{Text: "the same idea", Type: inspiration.Topic}
+	}
+	h.insp.override = true
+	h.insp.out = dup
+
+	rec := h.do(t, http.MethodPost, "/api/content-suggestions", map[string]any{})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for a duplicate batch, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestContentSuggestions_RejectsInvalidType confirms a batch carrying an item
+// whose type is not one of the four known kinds is rejected with a clear 500
+// through the wired handler, rather than shipping an unknown column to the
+// frontend. (The Ollama schema's enum should already prevent this; the service
+// check is the defense in depth that does not trust the model output.)
+func TestContentSuggestions_RejectsInvalidType(t *testing.T) {
+	h := newHarness(t)
+	out := make([]inspiration.Suggestion, inspiration.BatchSize)
+	types := inspiration.AllTypes()
+	for i := range out {
+		out[i] = inspiration.Suggestion{Text: fmt.Sprintf("idea %d", i), Type: types[i%len(types)]}
+	}
+	out[0].Type = "diatribe" // not one of topic/hook/angle/question
+	h.insp.override = true
+	h.insp.out = out
+
+	rec := h.do(t, http.MethodPost, "/api/content-suggestions", map[string]any{})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for an invalid suggestion type, got %d %s", rec.Code, rec.Body.String())
 	}
 }
 
