@@ -878,6 +878,271 @@ func TestArticleHistory_DedupsAndSummarizes(t *testing.T) {
 	}
 }
 
+// --- Content Inbox ------------------------------------------------------
+
+// TestContentInbox_EmptyUntilPending locks in the two baseline guarantees for
+// the inbox at the wired level: it starts empty (nothing has been generated
+// yet), and it reflects a newly created request — whose suggestions all start
+// pending — on the very next read, with no server restart. An empty inbox is
+// represented as an empty array, never null, so the frontend renders a clear
+// empty state rather than a blank page.
+func TestContentInbox_EmptyUntilPending(t *testing.T) {
+	h := newHarness(t)
+
+	first := getInbox(t, h)
+	if first.Articles == nil {
+		t.Fatal("expected non-nil empty articles slice, got nil")
+	}
+	if len(first.Articles) != 0 {
+		t.Fatalf("expected empty inbox, got %d entries", len(first.Articles))
+	}
+
+	create := h.do(t, http.MethodPost, "/api/generation-requests", map[string]any{
+		"articleUrl":     "https://blog.example.com/first",
+		"articleContent": "body",
+		"platforms":      []string{"x"},
+	})
+	if create.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", create.Code, create.Body.String())
+	}
+	var created struct {
+		ArticleID int64 `json:"articleId"`
+	}
+	decode(t, create, &created)
+
+	second := getInbox(t, h)
+	if len(second.Articles) != 1 {
+		t.Fatalf("expected 1 inbox entry after a request, got %d", len(second.Articles))
+	}
+	if second.Articles[0].ID != created.ArticleID {
+		t.Errorf("inbox entry id = %d, want %d", second.Articles[0].ID, created.ArticleID)
+	}
+	if len(second.Articles[0].Suggestions) != generation.ExpectedCandidatesPerPlatform {
+		t.Errorf("inbox entry nested suggestions = %d, want %d", len(second.Articles[0].Suggestions), generation.ExpectedCandidatesPerPlatform)
+	}
+}
+
+// TestContentInbox_FiltersToPendingAndOrdersByActivity is the headline
+// acceptance criterion for this issue, end to end through the wired handler:
+// an article appears ONLY if it has at least one pending Post Suggestion, and
+// it carries ONLY those pending suggestions (approved/rejected are excluded
+// from the nested list). An article whose suggestions were all decided —
+// approved OR rejected — never appears. The list is ordered most-recent-activity
+// first, sharing the history list's definition of activity.
+func TestContentInbox_FiltersToPendingAndOrdersByActivity(t *testing.T) {
+	h := newHarness(t)
+
+	// A: both platforms, all pending. Should appear carrying every candidate.
+	createA := h.do(t, http.MethodPost, "/api/generation-requests", map[string]any{
+		"articleUrl":     "https://blog.example.com/a",
+		"articleContent": "body a",
+		"platforms":      []string{"linkedin", "x"},
+	})
+	if createA.Code != http.StatusOK {
+		t.Fatalf("create a: %d %s", createA.Code, createA.Body.String())
+	}
+	var aBody struct {
+		ArticleID int64 `json:"articleId"`
+	}
+	decode(t, createA, &aBody)
+
+	// B: single platform, then APPROVE every suggestion. Must NOT appear.
+	createB := h.do(t, http.MethodPost, "/api/generation-requests", map[string]any{
+		"articleUrl":     "https://blog.example.com/b",
+		"articleContent": "body b",
+		"platforms":      []string{"x"},
+	})
+	if createB.Code != http.StatusOK {
+		t.Fatalf("create b: %d %s", createB.Code, createB.Body.String())
+	}
+	var bBody struct {
+		ArticleID   int64                  `json:"articleId"`
+		Suggestions []generationSuggestion `json:"suggestions"`
+	}
+	decode(t, createB, &bBody)
+	for _, s := range bBody.Suggestions {
+		rec := h.do(t, http.MethodPut, fmt.Sprintf("/api/suggestions/%d/approval", s.ID), map[string]any{"approval": "approved"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("approve b: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	// C: single platform, then REJECT every suggestion. Must NOT appear.
+	createC := h.do(t, http.MethodPost, "/api/generation-requests", map[string]any{
+		"articleUrl":     "https://blog.example.com/c",
+		"articleContent": "body c",
+		"platforms":      []string{"x"},
+	})
+	if createC.Code != http.StatusOK {
+		t.Fatalf("create c: %d %s", createC.Code, createC.Body.String())
+	}
+	var cBody struct {
+		ArticleID   int64                  `json:"articleId"`
+		Suggestions []generationSuggestion `json:"suggestions"`
+	}
+	decode(t, createC, &cBody)
+	for _, s := range cBody.Suggestions {
+		rec := h.do(t, http.MethodPut, fmt.Sprintf("/api/suggestions/%d/approval", s.ID), map[string]any{"approval": "rejected"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("reject c: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	// D: single platform, approve ONE, leave the rest pending. Must appear with
+	// only the pending ones nested (the approved one excluded).
+	createD := h.do(t, http.MethodPost, "/api/generation-requests", map[string]any{
+		"articleUrl":     "https://blog.example.com/d",
+		"articleContent": "body d",
+		"platforms":      []string{"x"},
+	})
+	if createD.Code != http.StatusOK {
+		t.Fatalf("create d: %d %s", createD.Code, createD.Body.String())
+	}
+	var dBody struct {
+		ArticleID   int64                  `json:"articleId"`
+		Suggestions []generationSuggestion `json:"suggestions"`
+	}
+	decode(t, createD, &dBody)
+	dApproved := dBody.Suggestions[0]
+	approve := h.do(t, http.MethodPut, fmt.Sprintf("/api/suggestions/%d/approval", dApproved.ID), map[string]any{"approval": "approved"})
+	if approve.Code != http.StatusOK {
+		t.Fatalf("approve d: %d %s", approve.Code, approve.Body.String())
+	}
+
+	// Regenerate A so A's most recent activity is the newest request of the
+	// bunch — A must lead the inbox.
+	regenA := h.do(t, http.MethodPost, "/api/generation-requests", map[string]any{
+		"articleId": aBody.ArticleID,
+		"platforms": []string{"x"},
+	})
+	if regenA.Code != http.StatusOK {
+		t.Fatalf("regen a: %d %s", regenA.Code, regenA.Body.String())
+	}
+
+	inbox := getInbox(t, h)
+	byID := map[int64]inboxArticle{}
+	for _, e := range inbox.Articles {
+		byID[e.ID] = e
+	}
+
+	// Only A and D appear — B (all approved) and C (all rejected) are excluded.
+	if len(inbox.Articles) != 2 {
+		t.Fatalf("expected exactly A and D in the inbox, got %d entries (ids %v)", len(inbox.Articles), inboxArticleIDs(inbox.Articles))
+	}
+	if _, ok := byID[aBody.ArticleID]; !ok {
+		t.Error("article A (pending) missing from inbox")
+	}
+	if _, ok := byID[dBody.ArticleID]; !ok {
+		t.Error("article D (mixed) missing from inbox")
+	}
+	if _, ok := byID[bBody.ArticleID]; ok {
+		t.Error("article B (all approved) must NOT appear in the inbox")
+	}
+	if _, ok := byID[cBody.ArticleID]; ok {
+		t.Error("article C (all rejected) must NOT appear in the inbox")
+	}
+
+	// A nests ALL its pending suggestions across BOTH requests (the regen added
+	// N more x candidates), every one pending, none approved/rejected leaking in.
+	aEntry := byID[aBody.ArticleID]
+	wantAPending := 3 * generation.ExpectedCandidatesPerPlatform
+	if aEntry.PendingCount != wantAPending {
+		t.Errorf("A pendingCount = %d, want %d", aEntry.PendingCount, wantAPending)
+	}
+	if len(aEntry.Suggestions) != wantAPending {
+		t.Errorf("A nested suggestions = %d, want %d", len(aEntry.Suggestions), wantAPending)
+	}
+	for _, s := range aEntry.Suggestions {
+		if s.Approval != "pending" {
+			t.Errorf("A nested suggestion %d approval = %q, want pending (inbox must not nest decided suggestions)", s.ID, s.Approval)
+		}
+	}
+
+	// D nests ONLY its pending suggestions — the approved one is excluded.
+	dEntry := byID[dBody.ArticleID]
+	wantDPending := generation.ExpectedCandidatesPerPlatform - 1
+	if dEntry.PendingCount != wantDPending {
+		t.Errorf("D pendingCount = %d, want %d (the approved suggestion must be excluded)", dEntry.PendingCount, wantDPending)
+	}
+	if len(dEntry.Suggestions) != wantDPending {
+		t.Errorf("D nested suggestions = %d, want %d", len(dEntry.Suggestions), wantDPending)
+	}
+	for _, s := range dEntry.Suggestions {
+		if s.ID == dApproved.ID {
+			t.Errorf("approved suggestion %d must not be nested in the inbox", dApproved.ID)
+		}
+		if s.Approval != "pending" {
+			t.Errorf("D nested suggestion %d approval = %q, want pending", s.ID, s.Approval)
+		}
+	}
+
+	// Most-recent-activity first: A's regeneration is the newest request, so A
+	// leads the list.
+	if inbox.Articles[0].ID != aBody.ArticleID {
+		t.Errorf("expected article A (most recent activity) first, got id %d; order %v", inbox.Articles[0].ID, inboxArticleIDs(inbox.Articles))
+	}
+}
+
+// TestContentInbox_EditRePendsSurfaces proves the inbox reflects CURRENT
+// pending state, not a historical decision: an article whose suggestions were
+// all approved (and so absent from the inbox) re-enters the inbox the moment
+// one of them is edited, because editing a suggestion resets its approval back
+// to pending. That re-pended suggestion is the one nested.
+func TestContentInbox_EditRePendsSurfaces(t *testing.T) {
+	h := newHarness(t)
+
+	create := h.do(t, http.MethodPost, "/api/generation-requests", map[string]any{
+		"articleUrl":     "https://blog.example.com/edit",
+		"articleContent": "body",
+		"platforms":      []string{"x"},
+	})
+	if create.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", create.Code, create.Body.String())
+	}
+	var created struct {
+		ArticleID   int64                  `json:"articleId"`
+		Suggestions []generationSuggestion `json:"suggestions"`
+	}
+	decode(t, create, &created)
+
+	// Approve everything → the article drops out of the inbox.
+	for _, s := range created.Suggestions {
+		rec := h.do(t, http.MethodPut, fmt.Sprintf("/api/suggestions/%d/approval", s.ID), map[string]any{"approval": "approved"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("approve: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if inbox := getInbox(t, h); len(inbox.Articles) != 0 {
+		t.Fatalf("fully-approved article must be absent from the inbox, got %d entries", len(inbox.Articles))
+	}
+
+	// Edit one suggestion → its approval resets to pending → the article
+	// re-enters the inbox carrying exactly that one re-pended suggestion.
+	target := created.Suggestions[0]
+	edit := h.do(t, http.MethodPut, fmt.Sprintf("/api/suggestions/%d/text", target.ID), map[string]any{"body": "edited back into review"})
+	if edit.Code != http.StatusOK {
+		t.Fatalf("edit: %d %s", edit.Code, edit.Body.String())
+	}
+
+	inbox := getInbox(t, h)
+	if len(inbox.Articles) != 1 {
+		t.Fatalf("expected the article to re-enter the inbox after an edit, got %d entries", len(inbox.Articles))
+	}
+	entry := inbox.Articles[0]
+	if entry.ID != created.ArticleID {
+		t.Errorf("inbox entry id = %d, want %d", entry.ID, created.ArticleID)
+	}
+	if entry.PendingCount != 1 {
+		t.Errorf("pendingCount = %d, want 1 (only the edited suggestion re-pends)", entry.PendingCount)
+	}
+	if len(entry.Suggestions) != 1 || entry.Suggestions[0].ID != target.ID {
+		t.Errorf("nested suggestions = %+v, want only the edited suggestion %d", entry.Suggestions, target.ID)
+	}
+	if entry.Suggestions[0].Approval != "pending" {
+		t.Errorf("re-pended suggestion approval = %q, want pending", entry.Suggestions[0].Approval)
+	}
+}
+
 // --- helpers for the read model shape -------------------------------------
 
 type generationSuggestion struct {
@@ -943,6 +1208,40 @@ func getHistory(t *testing.T, h *harness) struct {
 }
 
 func entryIDs(in []historyEntry) []int64 {
+	out := make([]int64, len(in))
+	for i, e := range in {
+		out[i] = e.ID
+	}
+	return out
+}
+
+// inboxArticle is one card of GET /api/inbox — an article plus only its pending
+// suggestions. It mirrors query.inboxArticleJSON.
+type inboxArticle struct {
+	ID           int64                  `json:"id"`
+	URL          string                 `json:"url"`
+	Title        string                 `json:"title"`
+	CreatedAt    string                 `json:"createdAt"`
+	PendingCount int                    `json:"pendingCount"`
+	Suggestions  []generationSuggestion `json:"suggestions"`
+}
+
+func getInbox(t *testing.T, h *harness) struct {
+	Articles []inboxArticle `json:"articles"`
+} {
+	t.Helper()
+	rec := h.do(t, http.MethodGet, "/api/inbox", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET inbox: %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Articles []inboxArticle `json:"articles"`
+	}
+	decode(t, rec, &out)
+	return out
+}
+
+func inboxArticleIDs(in []inboxArticle) []int64 {
 	out := make([]int64, len(in))
 	for i, e := range in {
 		out[i] = e.ID

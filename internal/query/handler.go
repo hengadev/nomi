@@ -22,6 +22,11 @@ func NewHandler(view *View) *Handler { return &Handler{view: view} }
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/articles", h.ArticleHistory)
 	mux.HandleFunc("GET /api/articles/{id}", h.ArticleDetail)
+	// The Content Inbox is a top-level cross-Article view (a worklist over
+	// pending Post Suggestions, not an article-scoped resource), so it lives at
+	// /api/inbox alongside the /api/articles collection rather than nested under
+	// /api/articles/{id}. It mirrors the frontend's permanent /inbox route.
+	mux.HandleFunc("GET /api/inbox", h.ContentInbox)
 }
 
 // articleDetailJSON is the nested JSON shape returned by GET /api/articles/{id}:
@@ -65,6 +70,28 @@ type articleListJSON struct {
 	Articles []articleSummaryJSON `json:"articles"`
 }
 
+// inboxJSON is the shape returned by GET /api/inbox: the Content Inbox — every
+// article that currently has at least one pending Post Suggestion, each
+// carrying only its pending suggestions. Unlike the history list, suggestion
+// bodies ARE included (truncated client-side), because the inbox's whole point
+// is to surface what still needs review without a click into each article.
+type inboxJSON struct {
+	Articles []inboxArticleJSON `json:"articles"`
+}
+
+// inboxArticleJSON is one card of the inbox: an article plus its pending
+// suggestions. Only pending suggestions are nested (approved/rejected are
+// omitted), and pendingCount mirrors len(suggestions) so the UI can render the
+// badge without recounting.
+type inboxArticleJSON struct {
+	ID           int64            `json:"id"`
+	URL          string           `json:"url"`
+	Title        string           `json:"title"`
+	CreatedAt    string           `json:"createdAt"`
+	PendingCount int              `json:"pendingCount"`
+	Suggestions  []suggestionJSON `json:"suggestions"`
+}
+
 // articleSummaryJSON is one row of the history list. It carries the article's
 // identity and an aggregated summary (request/suggestion/approval counts, the
 // distinct platforms targeted, and the most recent activity timestamp) — enough
@@ -95,6 +122,23 @@ func (h *Handler) ArticleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, articleListJSON{Articles: toSummaryJSONs(summaries)})
+}
+
+// ContentInbox handles GET /api/inbox. It returns the Content Inbox — every
+// article that currently has at least one pending Post Suggestion, each with
+// only its pending suggestions nested, ordered by most recent activity first.
+// An article with no pending work is absent entirely (not a zero-count row),
+// so approving the last pending suggestion on an article drops it from the
+// inbox on the next read. The read is live, so the inbox reflects the current
+// approval state without a server restart. An empty inbox yields
+// {"articles": []}.
+func (h *Handler) ContentInbox(w http.ResponseWriter, r *http.Request) {
+	inbox, err := h.view.ContentInbox(r.Context())
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, inboxJSON{Articles: toInboxJSONs(inbox)})
 }
 
 // ArticleDetail handles GET /api/articles/{id}.
@@ -156,6 +200,21 @@ func toSummaryJSONs(in []ArticleSummary) []articleSummaryJSON {
 			PendingCount:    s.PendingCount,
 			Platforms:       platformsToStrings(s.Platforms),
 			LastActivityAt:  formatTime(s.LastActivityAt),
+		})
+	}
+	return out
+}
+
+func toInboxJSONs(in []InboxArticle) []inboxArticleJSON {
+	out := make([]inboxArticleJSON, 0, len(in))
+	for _, a := range in {
+		out = append(out, inboxArticleJSON{
+			ID:           a.Article.ID,
+			URL:          a.Article.URL,
+			Title:        a.Article.Title,
+			CreatedAt:    formatTime(a.Article.CreatedAt),
+			PendingCount: len(a.Suggestions),
+			Suggestions:  toSuggestionJSONs(a.Suggestions),
 		})
 	}
 	return out

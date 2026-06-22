@@ -53,6 +53,17 @@ type RequestWithSuggestions struct {
 	Suggestions []suggestion.Suggestion
 }
 
+// InboxArticle is one card of the Content Inbox (CONTEXT.md): an Article that
+// currently has at least one pending Post Suggestion, carrying just those
+// pending suggestions — the only ones left to review. Approved and rejected
+// suggestions are absent, and an article with no pending work never yields an
+// InboxArticle at all, so the inbox is a true cross-Article worklist over what
+// still needs attention rather than another index of everything.
+type InboxArticle struct {
+	Article     article.Article
+	Suggestions []suggestion.Suggestion
+}
+
 // View composes the three modules' readers into cross-module read models.
 type View struct {
 	articles    article.Reader
@@ -153,6 +164,66 @@ func (v *View) ArticleHistory(ctx context.Context) ([]ArticleSummary, error) {
 		}
 		summary.Platforms = distinctPlatformsOrdered(seenPlatforms)
 		out = append(out, summary)
+	}
+	return out, nil
+}
+
+// ContentInbox builds the cross-Article worklist defined in CONTEXT.md: every
+// Article that currently has at least one pending Post Suggestion, each
+// carrying only its pending suggestions, ordered by most recent activity first.
+//
+// It reuses the same composition-of-readers shape as ArticleHistory — the same
+// ListArticleIDs entry point, the same per-article fan-out over requests and
+// suggestions — and applies the inbox's one defining filter: an article is kept
+// only if at least one of its suggestions is still pending, and only those
+// pending suggestions ride along. Because the filter is applied over a live
+// read of the current approval state, a suggestion drops out of the inbox the
+// moment it is approved or rejected (and re-enters if an edit resets it back to
+// pending), with no caching to invalidate.
+//
+// Ordering is the history list's ordering (most recent Content Generation
+// Request first), preserved through the filter, so the two cross-Article views
+// agree on what "activity" means. An article whose only pending suggestions are
+// on an older request still appears, ranked by its most recent request.
+func (v *View) ContentInbox(ctx context.Context) ([]InboxArticle, error) {
+	ids, err := v.requests.ListArticleIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]InboxArticle, 0, len(ids))
+	for _, id := range ids {
+		art, err := v.articles.GetByID(ctx, id)
+		if err != nil {
+			// Same invariant as ArticleHistory: requests reference articles via
+			// foreign key and nothing is ever deleted, so every id surfaced by
+			// ListArticleIDs must resolve. Fail loudly rather than dropping a row.
+			return nil, err
+		}
+
+		reqs, err := v.requests.ListByArticle(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+
+		pending := make([]suggestion.Suggestion, 0)
+		for _, req := range reqs {
+			sugs, err := v.suggestions.ListByRequest(ctx, req.ID)
+			if err != nil {
+				return nil, err
+			}
+			for _, s := range sugs {
+				if s.Approval == suggestion.Pending {
+					pending = append(pending, s)
+				}
+			}
+		}
+		// An article with no pending work never appears in the inbox — not even
+		// as a zero-count row. This is the inbox's defining scoping rule.
+		if len(pending) == 0 {
+			continue
+		}
+		out = append(out, InboxArticle{Article: art, Suggestions: pending})
 	}
 	return out, nil
 }
