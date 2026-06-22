@@ -17,3 +17,10 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Scratch notes
+/md/
+
+# Local planning docs — not tracked
+/docs/prd/
+/docs/issues/
