@@ -1,0 +1,7 @@
+# Article Detection never triggers generation automatically
+
+Article Detection (RSS feed checks, blog webhook deliveries) automatically creates an Article record in Nomi when the user's blog publishes something new. It stops there: detection never creates a Content Generation Request, and no Post Suggestions are produced until the user manually triggers generation for that Article, exactly as they would for a manually-pasted one.
+
+We chose this over having detection kick off generation immediately, which is the more obvious "automatic detection" behavior and was the form requested when this was first proposed. The trade-off: the user loses the convenience of opening Nomi to already-generated suggestions for a brand-new article — they still have to make a deliberate click first. We accepted that cost because Nomi's value here is curation quality, not automation, and the existing Review/Approval model already assumes the user is deliberately in the loop for output; letting the input side (which Article gets generated from, and when) become silent and automatic breaks that same guarantee from the other direction. A detection source could pick up something the user wouldn't actually want generated from yet — a correction, a guest post, a partial syndication — and a fully automatic pipeline would have already acted on it before the user ever saw it.
+
+If full automation is wanted later, it should be a deliberate, separately-evaluated decision, not something Article Detection drifts into by default.
