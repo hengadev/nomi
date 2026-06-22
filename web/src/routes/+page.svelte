@@ -72,6 +72,7 @@
 			</p>
 		</div>
 		<div class="flex items-center gap-2">
+			<Button.Button variant="outline" size="sm" href="/ideas">Ideas</Button.Button>
 			<Button.Button variant="outline" size="sm" href="/inbox">Inbox</Button.Button>
 			<Button.Button variant="outline" size="sm" href="/articles">History</Button.Button>
 			<Button.Button

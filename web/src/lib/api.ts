@@ -95,6 +95,52 @@ export interface CreateGenerationResponse {
 	suggestions: Suggestion[];
 }
 
+/** The kind of a Content Suggestion — the discriminant the /ideas page groups
+ * its four columns on. Mirrors inspiration.Type in the Go backend; the
+ * JSON-Schema enum the Ollama adapter advertises is built from the same four
+ * values, so the model can only emit one of these. */
+export type SuggestionType = 'topic' | 'hook' | 'angle' | 'question';
+
+/** One Content Suggestion from a batch: the idea text plus its type. `id` is
+ * not a database key (Content Suggestions are not persisted) — it is a
+ * position assigned on receipt and used only as the Svelte keyed-each key
+ * within a single batch; a fresh batch resets it. */
+export interface ContentSuggestion {
+	id: number;
+	text: string;
+	type: SuggestionType;
+}
+
+/** A categorized batch of Content Suggestions returned by POST
+ * /api/content-suggestions. Pre-writing inspiration generated with no Article
+ * input. Each item carries a type discriminant (topic/hook/angle/question) the
+ * /ideas page groups into four columns. Nothing is persisted, so each call
+ * returns a brand-new batch. */
+export interface ContentSuggestionBatch {
+	suggestions: ContentSuggestion[];
+}
+
+/** Every Content Suggestion type, in the stable column order the /ideas page
+ * renders. The order mirrors inspiration.AllTypes in the backend so the two
+ * never drift. */
+export const SUGGESTION_TYPES: SuggestionType[] = ['topic', 'hook', 'angle', 'question'];
+
+/** The singular, capitalized label for a Content Suggestion type — the column
+ * heading. The /ideas page appends the "s" itself so the empty-state line
+ * ("No {type} this round.") reads naturally. */
+export function suggestionTypeLabel(t: SuggestionType): string {
+	switch (t) {
+		case 'topic':
+			return 'Topic';
+		case 'hook':
+			return 'Hook';
+		case 'angle':
+			return 'Angle';
+		case 'question':
+			return 'Question';
+	}
+}
+
 export interface CreateGenerationInput {
 	articleUrl: string;
 	articleContent: string;
@@ -151,6 +197,30 @@ export async function regenerateSuggestions(
 		throw new Error(await readError(res, 'Failed to regenerate suggestions'));
 	}
 	return (await res.json()) as CreateGenerationResponse;
+}
+
+/** POST /api/content-suggestions — generates a fresh, disposable batch of
+ * categorized Content Suggestions (pre-writing inspiration) with no Article
+ * input, and persists nothing. Each call returns a brand-new batch; Nomi keeps
+ * no record linking a Content Suggestion to whatever the user eventually
+ * writes, so there is no fetch-by-id counterpart to this. The backend returns
+ * each item as {text, type}; this function assigns a position `id` on receipt
+ * so the caller can use it as a Svelte keyed-each key. A failed generation
+ * rejects with a clear error so the caller can leave any previous batch
+ * visible. */
+export async function generateContentSuggestions(): Promise<ContentSuggestionBatch> {
+	const res = await fetch('/api/content-suggestions', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({})
+	});
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to generate ideas'));
+	}
+	const raw = (await res.json()) as { suggestions: { text: string; type: SuggestionType }[] };
+	return {
+		suggestions: raw.suggestions.map((s, i) => ({ id: i, text: s.text, type: s.type }))
+	};
 }
 
 /** Fetch the nested article-detail read model. Uses the provided `fetch` so it
