@@ -72,6 +72,7 @@
 			</p>
 		</div>
 		<div class="flex items-center gap-2">
+			<Button.Button variant="outline" size="sm" href="/inbox">Inbox</Button.Button>
 			<Button.Button variant="outline" size="sm" href="/articles">History</Button.Button>
 			<Button.Button
 				variant="ghost"
@@ -162,10 +163,4 @@
 			</p>
 		</div>
 	</form>
-
-	<footer class="mt-auto pt-8">
-		<p class="font-mono text-muted-foreground text-xs">
-			docs/issues/002-generate-suggestions-new-article.md
-		</p>
-	</footer>
 </main>

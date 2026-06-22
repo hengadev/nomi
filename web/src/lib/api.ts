@@ -66,6 +66,29 @@ export interface ArticleHistory {
 	articles: ArticleSummary[];
 }
 
+/** One card of the Content Inbox (GET /api/inbox): an article that currently
+ * has at least one pending Post Suggestion, carrying ONLY those pending
+ * suggestions. An article with no pending work never appears in the inbox, so
+ * every article here has at least one suggestion. Bodies are included (the
+ * inbox's whole point is to show what still needs review without a click). */
+export interface InboxArticle {
+	id: number;
+	url: string;
+	title: string;
+	createdAt: string;
+	/** The count of pending suggestions for this article. Mirrors
+	 * suggestions.length, surfaced explicitly so the badge needs no recount. */
+	pendingCount: number;
+	suggestions: Suggestion[];
+}
+
+/** The Content Inbox response: every article that currently has at least one
+ * pending Post Suggestion, each carrying only its pending suggestions, ordered
+ * most-recent-activity first. */
+export interface ContentInbox {
+	articles: InboxArticle[];
+}
+
 export interface CreateGenerationResponse {
 	articleId: number;
 	request: GenerationRequest;
@@ -158,6 +181,22 @@ export async function fetchArticleHistory(fetchFn: typeof fetch): Promise<Articl
 		});
 	}
 	return (await res.json()) as ArticleHistory;
+}
+
+/** GET /api/inbox — the Content Inbox: every article that currently has at
+ * least one pending Post Suggestion, each carrying only its pending
+ * suggestions. An article with no pending work is absent entirely (not a
+ * zero-count row), so approving the last pending suggestion on an article drops
+ * it from the inbox on the next read. The read is live. Uses the provided
+ * `fetch` so it works under SvelteKit SSR/load. */
+export async function fetchInbox(fetchFn: typeof fetch): Promise<ContentInbox> {
+	const res = await fetchFn('/api/inbox');
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to load inbox'), {
+			cause: { status: res.status }
+		});
+	}
+	return (await res.json()) as ContentInbox;
 }
 
 /** PUT /api/suggestions/{id}/text — overwrites a Post Suggestion's body in

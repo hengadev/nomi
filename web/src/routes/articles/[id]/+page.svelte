@@ -387,6 +387,7 @@
 
 	<footer class="mt-auto flex items-center gap-2 pt-8">
 		<Button.Button variant="ghost" size="sm" href="/">← New request</Button.Button>
+		<Button.Button variant="ghost" size="sm" href="/inbox">Inbox</Button.Button>
 		<Button.Button variant="ghost" size="sm" href="/articles">History</Button.Button>
 	</footer>
 </main>

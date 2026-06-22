@@ -47,6 +47,7 @@
 		</div>
 		<div class="flex items-center gap-2">
 			<Button.Button variant="outline" size="sm" href="/">New request</Button.Button>
+			<Button.Button variant="outline" size="sm" href="/inbox">Inbox</Button.Button>
 			<Button.Button
 				variant="ghost"
 				size="icon-sm"
@@ -121,8 +122,4 @@
 			{/each}
 		</div>
 	{/if}
-
-	<footer class="mt-auto pt-8">
-		<p class="font-mono text-muted-foreground text-xs">docs/issues/006-article-history-list.md</p>
-	</footer>
 </main>
