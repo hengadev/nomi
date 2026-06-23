@@ -34,7 +34,7 @@ func Load() (Config, error) {
 		DBPath:      getenv("NOMI_DB_PATH", "./data/nomi.db"),
 		ServerAddr:  getenv("NOMI_SERVER_ADDR", ":8080"),
 		OllamaHost:  getenv("NOMI_OLLAMA_HOST", "http://localhost:11434"),
-		OllamaModel: getenv("NOMI_OLLAMA_MODEL", "mistral-nemo"),
+		OllamaModel: getenv("NOMI_OLLAMA_MODEL", "qwen2.5:3b"),
 	}
 	return cfg, nil
 }
