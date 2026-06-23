@@ -200,7 +200,7 @@
 	<title>{data.detail.article.title || 'Article'} — Nomi</title>
 </svelte:head>
 
-<main class="mx-auto flex min-h-svh max-w-3xl flex-col gap-8 px-6 py-16">
+<main class="mx-auto flex min-h-svh max-w-3xl flex-col gap-8 px-6 pt-16 pb-24 sm:pb-16">
 	<header class="flex items-start justify-between gap-4">
 		<div class="space-y-1">
 			<p class="font-mono text-xs tracking-widest text-muted-foreground uppercase">Article</p>

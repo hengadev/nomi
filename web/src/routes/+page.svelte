@@ -61,7 +61,7 @@
 	<title>Nomi — New request</title>
 </svelte:head>
 
-<main class="mx-auto flex min-h-svh max-w-3xl flex-col gap-8 px-6 py-16">
+<main class="mx-auto flex min-h-svh max-w-3xl flex-col gap-8 px-6 pt-16 pb-24 sm:pb-16">
 	<header class="flex items-start justify-between gap-4">
 		<div class="space-y-1">
 			<p class="font-mono text-xs tracking-widest text-muted-foreground uppercase">Nomi</p>
@@ -72,9 +72,11 @@
 			</p>
 		</div>
 		<div class="flex items-center gap-2">
-			<Button.Button variant="outline" size="sm" href="/ideas">Ideas</Button.Button>
-			<Button.Button variant="outline" size="sm" href="/inbox">Inbox</Button.Button>
-			<Button.Button variant="outline" size="sm" href="/articles">History</Button.Button>
+			<div class="hidden items-center gap-2 sm:flex">
+				<Button.Button variant="outline" size="sm" href="/ideas">Ideas</Button.Button>
+				<Button.Button variant="outline" size="sm" href="/inbox">Inbox</Button.Button>
+				<Button.Button variant="outline" size="sm" href="/articles">History</Button.Button>
+			</div>
 			<Button.Button
 				variant="ghost"
 				size="icon-sm"
