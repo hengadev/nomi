@@ -1,0 +1,5 @@
+# Job Offer and Job Application are separate records
+
+A Job Offer is created the moment its page is Captured, and exists independently of whether the user ever acts on it — it can sit there, get Matched against resume-variants (even repeatedly), and never go further. A Job Application is a separate record, created only when the user picks a Variant from a Match and commits to actually drafting and pursuing that role.
+
+We chose this over a single merged entity with one status field spanning Discovered→Matched→Drafted→Applied→Interviewing→Hired/Rejected, which would have been simpler to model. We rejected it because it would mean every Captured Job Offer is technically "in the pipeline" the instant it exists, even ones the user only captured to compare fit and never intends to pursue — the same problem this codebase already solved for Article vs. Content Generation Request, where an Article exists independently of whether generation is ever triggered for it. Splitting the two keeps "I looked at this" and "I'm pursuing this" as distinct facts, matching that existing precedent.

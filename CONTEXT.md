@@ -1,8 +1,10 @@
-# Nomi — Content Suggestion Capability
+# Nomi
 
-Nomi assists a single personal user with social media content in two ways: turning their own published writing into draft post ideas, and proposing topics to write about before anything is published. Either way, the user reviews everything before anything is ever posted. This context covers generation, inspiration, and review only — publication itself happens outside this context.
+A single-user, local-first personal companion app. Each capability below has its own language; terms are not shared across capabilities unless explicitly noted.
 
-## Language
+## Language — Content Suggestion
+
+Nomi assists a single personal user with social media content in two ways: turning their own published writing into draft post ideas, and proposing topics to write about before anything is published. Either way, the user reviews everything before anything is ever posted. This capability covers generation, inspiration, and review only — publication itself happens outside it.
 
 **Article**:
 A piece of writing already published on the user's personal blog (external system, not owned by Nomi). Nomi references it by its live URL rather than owning its lifecycle; an Article must already be published before it can be used to trigger generation. Its record can be created either manually (the user pastes the URL and content) or automatically via Article Detection — the creation path does not change what an Article is or how it can be used afterward.
@@ -44,6 +46,32 @@ _Avoid_: Queue (implies an enforced FIFO processing order Nomi doesn't impose), 
 A topic, hook, angle, or question Nomi proposes for the user to consider writing about next, generated independently of any Article — there is no Article yet when a Content Suggestion is shown. Pure inspiration: Nomi keeps no record linking a Content Suggestion to whatever the user eventually writes, and it has no Approval, Review, or other lifecycle of its own.
 _Avoid_: Post Suggestion (reserved for the Article-derived candidate, never for a pre-writing idea), Idea, Draft
 
+## Language — Job Application
+
+Nomi helps the user track and pursue job openings semi-automatically: capturing a job posting, judging how well it fits the user's resume-variants, drafting a cover letter, and tracking real-world progress through to a hiring outcome. The user reviews and decides at every step — Nomi never submits an application on the user's behalf.
+
+**Variant**, **Project**, and **Metadata Header** are owned by resume-variants' own glossary (a separate sibling project), not by Nomi. Nomi reads them directly from resume-variants' filesystem path at Match and Build time; it does not redefine or duplicate them here.
+
+**Job Offer**:
+A job posting from an external job board (LinkedIn, Indeed, etc.), captured into Nomi by the user pasting its source URL. Matched against the user's resume-variants, drafted against, and tracked through to a hiring outcome.
+_Avoid_: Job Posting, Listing, Vacancy
+
+**Job Offer Capture**:
+The act of fetching and parsing a Job Offer's page via BrightData, given its source URL. A successful Capture produces the Job Offer record; a failed one (BrightData can't unlock or fetch the page) produces nothing — no record is persisted, and the user simply retries the URL.
+_Avoid_: Fetch, Import, Detection (reserved for Article Detection's automated-discovery meaning, which this is not — Capture is always a manual, single-URL act)
+
+**Job Offer Match**:
+The act of comparing a Job Offer's requirements against every resume-variants Variant (its stack/signals/summary metadata), producing a ranked list of Variants each carrying a qualitative fit level (Strong, Moderate, Weak) and a short written rationale. Never blocks anything that follows it — the user picks whichever Variant to proceed with, regardless of its fit level. A Job Offer can be re-matched at any time (e.g. after a new project is added to resume-variants); the new Match does not delete the previous one.
+_Avoid_: Match Score, Fit Score (no numeric score is computed — fit is qualitative by design)
+
+**Job Application**:
+A separate record from its Job Offer, created only when the user commits to pursuing it — picking a Variant out of a Job Offer Match's ranked list and starting to draft. Carries the chosen Variant, the Cover Letter, the compiled resume PDF, and the Job Application Status. A Job Offer can exist, sit unreviewed, or even be Matched several times without ever having a Job Application — Matching is exploration, a Job Application is commitment.
+_Avoid_: Application (ambiguous with Nomi itself)
+
+**Job Application Status**:
+Tracks real-world progress, not Nomi's internal opinion (contrast with Approval, which is purely internal review state). Starts at Drafted when the Job Application is created. Moves forward to Applied, then optionally Interviewing. Ends at exactly one of: Hired, Rejected (the employer said no), or Withdrawn (the user stopped pursuing it, for their own reasons — a different fact from Rejected, kept separate so history stays honest about who ended things). Rejected and Withdrawn are both reachable from Applied or Interviewing directly; Hired is reachable from either as well, since not every hire involves a tracked Interviewing step.
+_Avoid_: Approval (reserved for Post Suggestion's binary pending/approved/rejected review state — a fundamentally different shape from this multi-stage, real-world progress tracker)
+
 ## Flagged ambiguities
 
 - "Social Discovery" (finding/suggesting discussions and comments on X): deferred, not in scope. It is the only proposed capability with a hard external dependency (X API access/cost, or scraping with ToS risk) rather than being buildable on what Nomi already has (Ollama plus the user's own content). Revisit only once X access is actually sorted; until then it should not appear as a planned near-term feature.
@@ -51,3 +79,18 @@ _Avoid_: Post Suggestion (reserved for the Article-derived candidate, never for 
 - "Trigger": resolved as a manual user action — the user explicitly asks Nomi to generate suggestions for a specific (already published) Article. Automatic discovery of new Articles (RSS/webhook) is in scope as Article Detection, but detection only ever creates the Article record; it never itself creates a Content Generation Request. Generation stays gated behind an explicit user action even when the Article arrived via Detection.
 - "Content Variant" vs "Post Suggestion": these named the same thing. Resolved in favor of **Post Suggestion**; "Content Variant" should not appear elsewhere in this context.
 - "Publishing Workflow": not a term in this context. Publication — actually posting to LinkedIn/X — happens entirely outside this bounded context, performed manually by the user with no system involvement. Nomi has no concept of "published" or "posted"; **Approval** is the final status a Post Suggestion ever reaches here.
+- "Offer": ambiguous between the job posting itself and the outcome of being hired for it. Resolved in favor of **Job Offer** for the posting; the hired outcome is named **Hired** (see Job Application Status below) so the word "Offer" never refers to two different things in this glossary.
+- BrightData (Job Offer Capture's dependency): unlike the rest of Job Application, which is buildable entirely on what Nomi already has (Ollama, the filesystem, the user's own resume-variants), Capture has a real external blocker — no BrightData account/API key exists yet. The integration point can be designed and built now, but it cannot be exercised end-to-end until that's set up. Same caution as the Veille/"Social Discovery" entry above: don't treat this as "just another feature" until the dependency is actually sorted.
+
+## Example dialogue — Job Application
+
+> **User**: I found a role, here's the URL. [pastes URL]
+> **Nomi**: Captured it — "Senior Backend Engineer" at Acme. Want me to match it against your resume-variants?
+> **User**: Yes.
+> **Nomi**: Match done. `backend_engineer` is a Strong fit (your production project metadata covers most of the stack they list). `platform_engineer` is Moderate. The rest are Weak.
+> **User**: Use `backend_engineer`. Draft a cover letter and build the resume.
+> **Nomi**: Cover letter drafted, resume PDF built. This created a Job Application — status is Drafted. Let me know once you've actually sent it.
+> **User**: Sent it.
+> **Nomi**: Status updated to Applied. The cover letter is now locked — further changes would need a new Job Application.
+> **User**: They want a call next week.
+> **Nomi**: Status updated to Interviewing.
