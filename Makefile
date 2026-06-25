@@ -5,7 +5,7 @@
 # process group, not just the one that received it.
 dev:
 	@trap 'kill 0' EXIT; \
-	curl -sf http://localhost:11434 >/dev/null || ollama serve & \
+	curl -sf http://localhost:11434 >/dev/null || OLLAMA_KEEP_ALIVE=60 ollama serve & \
 	$(MAKE) api & \
 	$(MAKE) web & \
 	wait
