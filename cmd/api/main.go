@@ -22,6 +22,7 @@ import (
 	"nomi/internal/article"
 	"nomi/internal/generation"
 	"nomi/internal/inspiration"
+	"nomi/internal/jobapplication"
 	"nomi/internal/jobmatch"
 	"nomi/internal/joboffer"
 	"nomi/internal/query"
@@ -97,6 +98,21 @@ func main() {
 		resumeVariantsModule.Reader(),
 		jobmatch.NewHTTPClient(cfg.OllamaHost, cfg.OllamaModel),
 	)
+	// Job Application (issue 005) is the commitment step: picking one Variant
+	// out of a Match's ranked candidates creates a separate record at the
+	// Drafted status, drafts a cover letter via one Ollama call, and builds the
+	// resume PDF by shelling out to resume-variants' `make <variant>` via the
+	// resume-variants Builder. It depends on the job offer and resume-variants
+	// Readers by interface (re-checking the chosen Variant's exclusion itself,
+	// independently of Match, per issue 009) and reuses the same Ollama
+	// host/model the other modules share.
+	jobApplicationModule := jobapplication.New(
+		database,
+		jobOfferModule.Reader(),
+		resumeVariantsModule.Reader(),
+		jobapplication.NewHTTPClient(cfg.OllamaHost, cfg.OllamaModel),
+		resumeVariantsModule.Builder(),
+	)
 	view := query.New(
 		articleModule.Reader(),
 		generationModule.RequestReader(),
@@ -114,6 +130,7 @@ func main() {
 	resumevariants.NewHandler(resumeVariantsModule.Service()).Register(mux)
 	joboffer.NewHandler(jobOfferModule.Service()).Register(mux)
 	jobmatch.NewHandler(jobMatchModule.Service()).Register(mux)
+	jobapplication.NewHandler(jobApplicationModule.Service()).Register(mux)
 
 	server := &http.Server{
 		Addr:              cfg.ServerAddr,

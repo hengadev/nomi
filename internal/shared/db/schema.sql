@@ -118,3 +118,28 @@ CREATE TABLE IF NOT EXISTS job_offer_match_candidates (
 CREATE INDEX IF NOT EXISTS idx_job_offer_match_candidates_match_id
     ON job_offer_match_candidates(match_id);
 
+-- Job Applications: the commitment record (CONTEXT.md, ADR 0003), created only
+-- when the user picks one Variant out of a Job Offer Match's ranked candidates
+-- and starts to draft. It is a separate record from its Job Offer — a Job Offer
+-- can exist, sit unreviewed, or be Matched several times without ever having a
+-- Job Application. variant is the chosen resume-variants project name;
+-- cover_letter is the Ollama-drafted letter (editable in place while status is
+-- drafted, then locked); resume_pdf_path is the compiled resume PDF produced by
+-- `make <variant>`; status tracks real-world progress (drafted -> applied ->
+-- [interviewing] -> hired | rejected | withdrawn). This issue only ever writes
+-- 'drafted' (creation) and edits the cover letter; the forward transitions are
+-- a later issue. Nothing is ever deleted.
+CREATE TABLE IF NOT EXISTS job_applications (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_offer_id    INTEGER NOT NULL,
+    variant         TEXT    NOT NULL,
+    cover_letter    TEXT    NOT NULL DEFAULT '',
+    resume_pdf_path TEXT    NOT NULL DEFAULT '',
+    status          TEXT    NOT NULL DEFAULT 'drafted', -- drafted | applied | interviewing | hired | rejected | withdrawn
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (job_offer_id) REFERENCES job_offers(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_applications_job_offer_id
+    ON job_applications(job_offer_id);
