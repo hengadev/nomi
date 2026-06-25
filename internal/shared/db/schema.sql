@@ -23,6 +23,12 @@ CREATE TABLE IF NOT EXISTS articles (
     url        TEXT    NOT NULL UNIQUE,
     title      TEXT    NOT NULL DEFAULT '',
     content    TEXT    NOT NULL DEFAULT '',
+    -- source records how this article arrived: "manual" (the user pasted the URL
+    -- and content) or "rss" (Article Detection discovered it via the RSS
+    -- poller). Set at creation and never changed — first write wins, exactly
+    -- like content. The default "manual" covers the manual creation path (which
+    -- may omit the field) and any pre-existing rows, with no caller change.
+    source     TEXT    NOT NULL DEFAULT 'manual',
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

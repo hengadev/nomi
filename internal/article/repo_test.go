@@ -127,3 +127,96 @@ func TestGetByIDAndByURL(t *testing.T) {
 		t.Fatalf("GetByURL missing: want ErrNotFound, got %v", err)
 	}
 }
+
+// TestUpsertSourceStoredAndImmutable is the source-label contract from
+// docs/issues/002-article-source-label.md. Source is set at creation and never
+// changed: an Upsert with Source "rss" stores "rss"; a second Upsert for the
+// same URL with a different Source returns the original "rss" unchanged (first
+// write wins, exactly like content); and the reader surfaces the stored value.
+func TestUpsertSourceStoredAndImmutable(t *testing.T) {
+	ctx := context.Background()
+	repo := NewRepo(newDB(t))
+
+	rss, err := repo.Upsert(ctx, UpsertInput{
+		URL: "https://blog.example.com/a", Title: "A", Content: "body", Source: SourceRSS,
+	})
+	if err != nil {
+		t.Fatalf("rss Upsert: %v", err)
+	}
+	if rss.Source != SourceRSS {
+		t.Fatalf("first Upsert: want source %q, got %q", SourceRSS, rss.Source)
+	}
+
+	// A second Upsert for the same URL must not overwrite the source (nor
+	// anything else) — first write wins.
+	second, err := repo.Upsert(ctx, UpsertInput{
+		URL: "https://blog.example.com/a", Title: "IGNORED", Content: "ignored", Source: SourceManual,
+	})
+	if err != nil {
+		t.Fatalf("second Upsert: %v", err)
+	}
+	if second.ID != rss.ID {
+		t.Fatalf("dedup: expected same ID %d, got %d", rss.ID, second.ID)
+	}
+	if second.Source != SourceRSS {
+		t.Fatalf("source should be immutable (%q), got %q", SourceRSS, second.Source)
+	}
+
+	// The reader surfaces the stored source by both lookup paths.
+	if byID, err := repo.GetByID(ctx, rss.ID); err != nil || byID.Source != SourceRSS {
+		t.Fatalf("GetByID source: got %q err %v", byID.Source, err)
+	}
+	if byURL, err := repo.GetByURL(ctx, rss.URL); err != nil || byURL.Source != SourceRSS {
+		t.Fatalf("GetByURL source: got %q err %v", byURL.Source, err)
+	}
+}
+
+// TestUpsertSourceDefaultsToManual covers the manual creation path: when the
+// caller omits Source (the zero value), the article is stored as "manual".
+// This is how the existing manual paste path and the generation orchestrator
+// behave, with no caller change required.
+func TestUpsertSourceDefaultsToManual(t *testing.T) {
+	ctx := context.Background()
+	repo := NewRepo(newDB(t))
+
+	manual, err := repo.Upsert(ctx, UpsertInput{
+		URL: "https://blog.example.com/m", Title: "M", Content: "body",
+	})
+	if err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	if manual.Source != SourceManual {
+		t.Fatalf("want default source %q, got %q", SourceManual, manual.Source)
+	}
+}
+
+// TestSourceColumnDefaultIsManual asserts the schema's column DEFAULT is itself
+// "manual", so a row inserted without referencing the source column at all (as
+// an older binary would have done) lands as manual rather than NULL or empty.
+// This is what makes the migration safe for any pre-existing write path.
+func TestSourceColumnDefaultIsManual(t *testing.T) {
+	ctx := context.Background()
+	dbConn := newDB(t)
+
+	res, err := dbConn.ExecContext(ctx,
+		`INSERT INTO articles (url, title, content) VALUES (?, ?, ?)`,
+		"https://blog.example.com/d", "D", "body",
+	)
+	if err != nil {
+		t.Fatalf("insert without source column: %v", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatalf("last insert id: %v", err)
+	}
+
+	var source string
+	if err := dbConn.QueryRowContext(ctx,
+		`SELECT source FROM articles WHERE id = ?`, id,
+	).Scan(&source); err != nil {
+		t.Fatalf("select source: %v", err)
+	}
+	if source != SourceManual {
+		t.Fatalf("column DEFAULT: want %q, got %q", SourceManual, source)
+	}
+}

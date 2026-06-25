@@ -398,6 +398,55 @@ func TestNewArticleFlow_HappyPath(t *testing.T) {
 	}
 }
 
+// TestArticleSourceLabelSurfacesInResponses is the wired proof of the
+// source-label contract (docs/issues/002-article-source-label.md): an article
+// created via the manual generation flow carries source "manual" in every API
+// response that returns article data — the generation create response, the
+// article detail, the history list, and the Content Inbox. The label is part of
+// the article record, so it rides along wherever an article is surfaced.
+func TestArticleSourceLabelSurfacesInResponses(t *testing.T) {
+	h := newHarness(t)
+
+	rec := h.do(t, http.MethodPost, "/api/generation-requests", map[string]any{
+		"articleUrl":     "https://blog.example.com/sourced",
+		"articleContent": "The body of a sourced article.",
+		"platforms":      []string{"linkedin"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ArticleID int64  `json:"articleId"`
+		Source    string `json:"source"`
+	}
+	decode(t, rec, &created)
+	if created.Source != "manual" {
+		t.Errorf("generation response source = %q, want %q", created.Source, "manual")
+	}
+
+	detail := getDetail(t, h, created.ArticleID)
+	if detail.Article.Source != "manual" {
+		t.Errorf("detail source = %q, want %q", detail.Article.Source, "manual")
+	}
+
+	history := getHistory(t, h)
+	if len(history.Articles) != 1 {
+		t.Fatalf("history: expected 1 article, got %d", len(history.Articles))
+	}
+	if history.Articles[0].Source != "manual" {
+		t.Errorf("history source = %q, want %q", history.Articles[0].Source, "manual")
+	}
+
+	// The freshly created suggestion is pending, so the article is in the inbox.
+	inbox := getInbox(t, h)
+	if len(inbox.Articles) != 1 {
+		t.Fatalf("inbox: expected 1 article, got %d", len(inbox.Articles))
+	}
+	if inbox.Articles[0].Source != "manual" {
+		t.Errorf("inbox source = %q, want %q", inbox.Articles[0].Source, "manual")
+	}
+}
+
 func TestNewArticleFlow_DedupsURL(t *testing.T) {
 	h := newHarness(t)
 
@@ -1515,9 +1564,10 @@ type generationSuggestion struct {
 
 type detailResponse struct {
 	Article struct {
-		ID    int64  `json:"id"`
-		URL   string `json:"url"`
-		Title string `json:"title"`
+		ID     int64  `json:"id"`
+		URL    string `json:"url"`
+		Title  string `json:"title"`
+		Source string `json:"source"`
 	} `json:"article"`
 	Requests []struct {
 		ID          int64                  `json:"id"`
@@ -1542,6 +1592,7 @@ type historyEntry struct {
 	ID              int64    `json:"id"`
 	URL             string   `json:"url"`
 	Title           string   `json:"title"`
+	Source          string   `json:"source"`
 	CreatedAt       string   `json:"createdAt"`
 	RequestCount    int      `json:"requestCount"`
 	SuggestionTotal int      `json:"suggestionTotal"`
@@ -1581,6 +1632,7 @@ type inboxArticle struct {
 	ID           int64                  `json:"id"`
 	URL          string                 `json:"url"`
 	Title        string                 `json:"title"`
+	Source       string                 `json:"source"`
 	CreatedAt    string                 `json:"createdAt"`
 	PendingCount int                    `json:"pendingCount"`
 	Suggestions  []generationSuggestion `json:"suggestions"`

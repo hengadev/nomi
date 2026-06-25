@@ -58,6 +58,7 @@ type articleJSON struct {
 	URL       string `json:"url"`
 	Title     string `json:"title"`
 	Content   string `json:"content"`
+	Source    string `json:"source"`
 	CreatedAt string `json:"createdAt"`
 }
 
@@ -104,6 +105,7 @@ type inboxArticleJSON struct {
 	ID           int64            `json:"id"`
 	URL          string           `json:"url"`
 	Title        string           `json:"title"`
+	Source       string           `json:"source"`
 	CreatedAt    string           `json:"createdAt"`
 	PendingCount int              `json:"pendingCount"`
 	Suggestions  []suggestionJSON `json:"suggestions"`
@@ -117,6 +119,7 @@ type articleSummaryJSON struct {
 	ID              int64    `json:"id"`
 	URL             string   `json:"url"`
 	Title           string   `json:"title"`
+	Source          string   `json:"source"`
 	CreatedAt       string   `json:"createdAt"`
 	RequestCount    int      `json:"requestCount"`
 	SuggestionTotal int      `json:"suggestionTotal"`
@@ -282,6 +285,7 @@ func toDetailJSON(d ArticleDetail) articleDetailJSON {
 			URL:       d.Article.URL,
 			Title:     d.Article.Title,
 			Content:   d.Article.Content,
+			Source:    d.Article.Source,
 			CreatedAt: formatTime(d.Article.CreatedAt),
 		},
 		Requests: reqs,
@@ -295,6 +299,7 @@ func toSummaryJSONs(in []ArticleSummary) []articleSummaryJSON {
 			ID:              s.Article.ID,
 			URL:             s.Article.URL,
 			Title:           s.Article.Title,
+			Source:          s.Article.Source,
 			CreatedAt:       formatTime(s.Article.CreatedAt),
 			RequestCount:    s.RequestCount,
 			SuggestionTotal: s.SuggestionTotal,
@@ -315,6 +320,7 @@ func toInboxJSONs(in []InboxArticle) []inboxArticleJSON {
 			ID:           a.Article.ID,
 			URL:          a.Article.URL,
 			Title:        a.Article.Title,
+			Source:       a.Article.Source,
 			CreatedAt:    formatTime(a.Article.CreatedAt),
 			PendingCount: len(a.Suggestions),
 			Suggestions:  toSuggestionJSONs(a.Suggestions),

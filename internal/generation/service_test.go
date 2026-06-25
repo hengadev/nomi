@@ -34,7 +34,13 @@ func (f *fakeArticles) Upsert(ctx context.Context, in article.UpsertInput) (arti
 	if a, ok := f.byURL[in.URL]; ok {
 		return a, nil
 	}
-	a := article.Article{ID: f.nextID, URL: in.URL, Title: in.Title, Content: in.Content}
+	// Mirror the real repo: an unset source is treated as "manual" at insert, and
+	// source is never overwritten on a repeat upsert for the same URL.
+	source := in.Source
+	if source == "" {
+		source = article.SourceManual
+	}
+	a := article.Article{ID: f.nextID, URL: in.URL, Title: in.Title, Content: in.Content, Source: source}
 	f.nextID++
 	f.byURL[in.URL] = a
 	return a, nil
@@ -207,13 +213,13 @@ func (f *fakeRequests) ListArticleIDs(ctx context.Context) ([]int64, error) {
 // can assert which article the model was pointed at, and whether it was called
 // at all.
 type fakeOllama struct {
-	mu        sync.Mutex
-	bodies    map[platform.Platform][]string
-	err       error                     // when non-nil, returned for every call
-	byCount   map[platform.Platform]int // optional override of count to return
-	calls     int                       // number of GenerateCandidates invocations
-	lastURL   string                    // article URL passed to the most recent call
-	lastContent string                  // article content passed to the most recent call
+	mu          sync.Mutex
+	bodies      map[platform.Platform][]string
+	err         error                     // when non-nil, returned for every call
+	byCount     map[platform.Platform]int // optional override of count to return
+	calls       int                       // number of GenerateCandidates invocations
+	lastURL     string                    // article URL passed to the most recent call
+	lastContent string                    // article content passed to the most recent call
 }
 
 func (f *fakeOllama) GenerateCandidates(ctx context.Context, p platform.Platform, articleURL, articleContent string) ([]string, error) {

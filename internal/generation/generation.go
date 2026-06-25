@@ -64,9 +64,10 @@ type ExistingArticleInput struct {
 // Result is what CreateForNewArticle returns: the article that was upserted, the
 // created request, and every suggestion generated for it.
 type Result struct {
-	ArticleID   int64
-	Request     ContentGenerationRequest
-	Suggestions []suggestion.Suggestion
+	ArticleID     int64
+	ArticleSource string
+	Request       ContentGenerationRequest
+	Suggestions   []suggestion.Suggestion
 }
 
 // RequestStore is the persistence interface for Content Generation Request rows.

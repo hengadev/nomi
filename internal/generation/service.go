@@ -55,7 +55,7 @@ func (s *Service) CreateForNewArticle(ctx context.Context, in NewArticleInput) (
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{ArticleID: art.ID, Request: req, Suggestions: all}, nil
+	return Result{ArticleID: art.ID, ArticleSource: art.Source, Request: req, Suggestions: all}, nil
 }
 
 // CreateForExistingArticle runs the regeneration flow: validate input, look the
@@ -86,7 +86,7 @@ func (s *Service) CreateForExistingArticle(ctx context.Context, in ExistingArtic
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{ArticleID: art.ID, Request: req, Suggestions: all}, nil
+	return Result{ArticleID: art.ID, ArticleSource: art.Source, Request: req, Suggestions: all}, nil
 }
 
 // generateAndPersist is the platform-agnostic core shared by both creation

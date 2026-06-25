@@ -34,9 +34,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 // (and omits articleId). articleId is a pointer so its presence — not just a
 // non-zero value — is what selects the regeneration flow.
 type createRequestBody struct {
-	ArticleID      *int64  `json:"articleId,omitempty"`
-	ArticleURL     string  `json:"articleUrl"`
-	ArticleContent string  `json:"articleContent"`
+	ArticleID      *int64   `json:"articleId,omitempty"`
+	ArticleURL     string   `json:"articleUrl"`
+	ArticleContent string   `json:"articleContent"`
 	Platforms      []string `json:"platforms"`
 }
 
@@ -44,6 +44,7 @@ type createRequestBody struct {
 // navigate to the article detail page and show what was just generated.
 type createResponse struct {
 	ArticleID   int64            `json:"articleId"`
+	Source      string           `json:"source"`
 	Request     requestJSON      `json:"request"`
 	Suggestions []suggestionJSON `json:"suggestions"`
 }
@@ -162,6 +163,7 @@ func parsePlatformsInput(raw []string) ([]platform.Platform, error) {
 func toCreateResponse(result Result) createResponse {
 	return createResponse{
 		ArticleID:   result.ArticleID,
+		Source:      result.ArticleSource,
 		Request:     toRequestJSON(result.Request),
 		Suggestions: toSuggestionJSONs(result.Suggestions),
 	}
