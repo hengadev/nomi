@@ -22,9 +22,9 @@ export const navGroups: NavGroup[] = [
 	{
 		label: 'Content',
 		icon: Lightbulb,
-		defaultHref: '/',
+		defaultHref: '/new',
 		items: [
-			{ href: '/', label: 'New' },
+			{ href: '/new', label: 'New' },
 			{ href: '/ideas', label: 'Ideas' },
 			{ href: '/inbox', label: 'Inbox' },
 			{ href: '/articles', label: 'History' }
