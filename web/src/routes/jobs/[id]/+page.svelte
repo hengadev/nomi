@@ -2,6 +2,7 @@
 	import { mode, toggleMode } from 'mode-watcher';
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
+	import SubNav from '$lib/components/SubNav.svelte';
 	import Sun from '@lucide/svelte/icons/sun';
 	import Moon from '@lucide/svelte/icons/moon';
 	import Building2 from '@lucide/svelte/icons/building-2';
@@ -123,7 +124,8 @@
 	<title>{data.offer.title || 'Job offer'} — Nomi</title>
 </svelte:head>
 
-<main class="mx-auto flex min-h-svh max-w-3xl flex-col gap-8 px-6 pt-16 pb-24 sm:pb-16">
+<main class="mx-auto flex min-h-svh max-w-3xl flex-col gap-8 px-6 pt-16 pb-24 sm:pt-28 sm:pb-16">
+	<SubNav />
 	<header class="flex items-start justify-between gap-4">
 		<div class="min-w-0 space-y-1">
 			<p class="font-mono text-xs tracking-widest text-muted-foreground uppercase">Job offer</p>

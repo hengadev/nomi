@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { mode, toggleMode } from 'mode-watcher';
 	import { invalidateAll } from '$app/navigation';
+	import SubNav from '$lib/components/SubNav.svelte';
 	import Sun from '@lucide/svelte/icons/sun';
 	import Moon from '@lucide/svelte/icons/moon';
 	import * as Button from '$lib/components/ui/button/index.js';
@@ -200,7 +201,8 @@
 	<title>{data.detail.article.title || 'Article'} — Nomi</title>
 </svelte:head>
 
-<main class="mx-auto flex min-h-svh max-w-3xl flex-col gap-8 px-6 pt-16 pb-24 sm:pb-16">
+<main class="mx-auto flex min-h-svh max-w-3xl flex-col gap-8 px-6 pt-16 pb-24 sm:pt-28 sm:pb-16">
+	<SubNav />
 	<header class="flex items-start justify-between gap-4">
 		<div class="space-y-1">
 			<p class="font-mono text-xs tracking-widest text-muted-foreground uppercase">Article</p>

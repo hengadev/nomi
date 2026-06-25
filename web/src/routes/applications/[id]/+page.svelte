@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { mode, toggleMode } from 'mode-watcher';
 	import { untrack } from 'svelte';
+	import SubNav from '$lib/components/SubNav.svelte';
 	import Sun from '@lucide/svelte/icons/sun';
 	import Moon from '@lucide/svelte/icons/moon';
 	import FileText from '@lucide/svelte/icons/file-text';
@@ -120,7 +121,8 @@
 	<title>Job application · {data.application.variant} — Nomi</title>
 </svelte:head>
 
-<main class="mx-auto flex min-h-svh max-w-3xl flex-col gap-8 px-6 pt-16 pb-24 sm:pb-16">
+<main class="mx-auto flex min-h-svh max-w-3xl flex-col gap-8 px-6 pt-16 pb-24 sm:pt-28 sm:pb-16">
+	<SubNav />
 	<header class="flex items-start justify-between gap-4">
 		<div class="min-w-0 space-y-1">
 			<p class="font-mono text-xs tracking-widest text-muted-foreground uppercase">Job application</p>

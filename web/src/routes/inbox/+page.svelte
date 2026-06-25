@@ -9,6 +9,7 @@
 	// into.
 	import { mode, toggleMode } from 'mode-watcher';
 	import { untrack } from 'svelte';
+	import SubNav from '$lib/components/SubNav.svelte';
 	import Sun from '@lucide/svelte/icons/sun';
 	import Moon from '@lucide/svelte/icons/moon';
 	import Inbox from '@lucide/svelte/icons/inbox';
@@ -106,7 +107,8 @@
 	<title>Inbox — Nomi</title>
 </svelte:head>
 
-<main class="mx-auto flex min-h-svh max-w-3xl flex-col gap-8 px-6 pt-16 pb-24 sm:pb-16">
+<main class="mx-auto flex min-h-svh max-w-3xl flex-col gap-8 px-6 pt-16 pb-24 sm:pt-28 sm:pb-16">
+	<SubNav />
 	<header class="flex items-start justify-between gap-4">
 		<div class="space-y-1">
 			<p
@@ -120,12 +122,6 @@
 			</p>
 		</div>
 		<div class="flex items-center gap-2">
-			<div class="hidden items-center gap-2 sm:flex">
-				<Button.Button variant="outline" size="sm" href="/ideas">Ideas</Button.Button>
-				<Button.Button variant="outline" size="sm" href="/">New request</Button.Button>
-				<Button.Button variant="outline" size="sm" href="/applications">Applications</Button.Button>
-				<Button.Button variant="outline" size="sm" href="/articles">History</Button.Button>
-			</div>
 			<Button.Button
 				variant="ghost"
 				size="icon-sm"
