@@ -60,3 +60,21 @@ CREATE INDEX IF NOT EXISTS idx_content_generation_requests_article_id
 
 CREATE INDEX IF NOT EXISTS idx_post_suggestions_request_id
     ON post_suggestions(request_id);
+
+-- Job Offers: a job posting from an external job board (LinkedIn, Indeed, ...),
+-- captured into Nomi by the user pasting its source URL. The URL is the dedup
+-- point, so it has a UNIQUE constraint — capturing the same URL twice must reuse
+-- the row. A failed Capture persists nothing (see CONTEXT.md: Job Offer
+-- Capture), so a row only ever exists once Capture succeeded. The captured
+-- fields (title/company/location/description) are immutable after capture, so
+-- there is intentionally no update path here, mirroring articles.
+CREATE TABLE IF NOT EXISTS job_offers (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    url         TEXT    NOT NULL UNIQUE,
+    title       TEXT    NOT NULL DEFAULT '',
+    company     TEXT    NOT NULL DEFAULT '',
+    location    TEXT    NOT NULL DEFAULT '',
+    description TEXT    NOT NULL DEFAULT '',
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+

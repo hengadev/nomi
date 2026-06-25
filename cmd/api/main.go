@@ -22,6 +22,7 @@ import (
 	"nomi/internal/article"
 	"nomi/internal/generation"
 	"nomi/internal/inspiration"
+	"nomi/internal/joboffer"
 	"nomi/internal/query"
 	"nomi/internal/resumevariants"
 	"nomi/internal/shared/config"
@@ -66,6 +67,23 @@ func main() {
 	// Application), consumed later by Job Offer Match (issue 004); the read
 	// endpoint here lets it be verified against a real checkout.
 	resumeVariantsModule := resumevariants.New(cfg.ResumeVariantsPath, cfg.ResumeVariantsLang)
+	// Job Offer Capture owns its own module mirroring article: a Reader/Writer
+	// over the repo plus a Capture service. Capture is a two-step pipeline —
+	// fetch the posting's raw page via BrightData, then parse
+	// title/company/location/description out of that text via Ollama — so the
+	// module takes both a fetcher and an extractor. The fetcher is the
+	// not-configured stub (NewDefaultClient) unless NOMI_BRIGHTDATA_API_KEY is
+	// set, in which case the real Web Unlocker adapter (NewHTTPClient) takes
+	// over and Capture can finally reach a live page. Either way the same clear
+	// "not configured" error surfaces when the key is absent, never a panic.
+	// The extractor always runs against the real Ollama instance, reusing the
+	// same host/model the generation/inspiration modules already use.
+	var brightData joboffer.BrightDataClient = joboffer.NewDefaultClient()
+	if cfg.BrightDataAPIKey != "" {
+		brightData = joboffer.NewHTTPClient(cfg.BrightDataCustomer, cfg.BrightDataZone, cfg.BrightDataAPIKey, cfg.BrightDataPort)
+	}
+	jobOfferExtractor := joboffer.NewHTTPExtractor(cfg.OllamaHost, cfg.OllamaModel)
+	jobOfferModule := joboffer.New(database, brightData, jobOfferExtractor)
 	view := query.New(
 		articleModule.Reader(),
 		generationModule.RequestReader(),
@@ -79,6 +97,7 @@ func main() {
 	query.NewHandler(view).Register(mux)
 	suggestion.NewHandler(suggestionModule.Store()).Register(mux)
 	resumevariants.NewHandler(resumeVariantsModule.Service()).Register(mux)
+	joboffer.NewHandler(jobOfferModule.Service()).Register(mux)
 
 	server := &http.Server{
 		Addr:              cfg.ServerAddr,
