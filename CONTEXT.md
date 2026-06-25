@@ -11,8 +11,8 @@ A piece of writing already published on the user's personal blog (external syste
 _Avoid_: Post (ambiguous with Post Suggestion), Draft (Nomi never operates on unpublished articles)
 
 **Article Detection**:
-An automated process — an RSS feed check or a webhook delivery from the blog — that discovers a newly published Article and creates its record in Nomi. Detection only ever produces an Article; it never creates a Content Generation Request on its own. Generation for a detected Article still requires the same manual Trigger as a manually-pasted one.
-_Avoid_: Auto-generation, Trigger (Trigger names the manual act of requesting generation, never the act of discovering an Article)
+An automated process — an RSS feed check against the blog — that discovers a newly published Article and creates its record in Nomi. Detection only ever produces an Article; it never creates a Content Generation Request on its own. Generation for a detected Article still requires the same manual Trigger as a manually-pasted one. A detected Article carries the source label "rss"; a manually-pasted one carries "manual". The label is set at creation and never changed — first write wins, exactly like content.
+_Avoid_: Auto-generation, Trigger (Trigger names the manual act of requesting generation, never the act of discovering an Article), webhook (not in scope — the blog is a markdown-file SvelteKit app with no CMS publish event)
 
 **Social Platform**:
 The destination a Post Suggestion is written for — LinkedIn or X, at this scope. Drives constraints (length, tone, format) that shape how a suggestion is generated, but is not itself something Nomi publishes to (publication is out of scope for this context).
@@ -48,17 +48,29 @@ _Avoid_: Post Suggestion (reserved for the Article-derived candidate, never for 
 
 ## Language — Job Application
 
-Nomi helps the user track and pursue job openings semi-automatically: capturing a job posting, judging how well it fits the user's resume-variants, drafting a cover letter, and tracking real-world progress through to a hiring outcome. The user reviews and decides at every step — Nomi never submits an application on the user's behalf.
+Nomi helps the user discover, track, and pursue job openings: autonomously scouting postings via BrightData, surfacing leads for the user to validate, capturing manually-found postings, matching against resume-variants, drafting cover letters, and tracking real-world progress through to a hiring outcome. The user reviews and decides at every step — Nomi never submits an application on the user's behalf.
 
 **Variant**, **Project**, and **Metadata Header** are owned by resume-variants' own glossary (a separate sibling project), not by Nomi. Nomi reads them directly from resume-variants' filesystem path at Match and Build time; it does not redefine or duplicate them here.
 
+**Scout Profile**:
+A saved set of search criteria — job titles/keywords, locations, and target platforms — that Job Scouting runs against BrightData to discover Job Leads. Multiple Scout Profiles can exist (e.g. one for Go backend roles, another for SRE roles). A Scout Profile defines what to search for, not which Variants to compare against; matching always runs against every Variant. Does not carry seniority, remote preference, salary floor, or company size — those are not filtering criteria in this context.
+_Avoid_: Search Config, Job Search, Search Profile
+
+**Job Scouting**:
+The periodic automated process that runs every active Scout Profile against BrightData, pre-matches every discovered posting against all Variants, and surfaces only those with at least one Strong or Moderate fit as Job Leads. Postings where every Variant scores Weak are silently dropped — they never appear in the inbox. Runs on a schedule without user intervention. Never promotes a Job Lead to a Job Offer on its own — that step always requires user action.
+_Avoid_: Auto-detection (reserved for Article Detection), Crawling, Scraping
+
+**Job Lead**:
+A job posting discovered autonomously by Job Scouting, surfaced to the user for validation before any further action is taken. Carries the posting URL, a title/company preview, and a pre-computed best-fit Variant with its fit level. Two actions only: **Promote** (triggers a Job Offer Capture for that URL, producing a full Job Offer) or **Dismiss** (permanently suppresses the Lead — its URL is remembered so the same posting never resurfaces in a future scout run). A Job Lead never becomes a Job Offer automatically — user validation is always required.
+_Avoid_: Scouted Offer, Prospect, Candidate (taken by Job Offer Match)
+
 **Job Offer**:
-A job posting from an external job board (LinkedIn, Indeed, etc.), captured into Nomi by the user pasting its source URL. Matched against the user's resume-variants, drafted against, and tracked through to a hiring outcome.
+A job posting the user has consciously brought into their pipeline — either promoted from a Job Lead or captured directly from a manually-pasted URL. Matched against the user's resume-variants, drafted against, and tracked through to a hiring outcome. The two entry paths (scouting and manual) produce the same record; only the origin differs.
 _Avoid_: Job Posting, Listing, Vacancy
 
 **Job Offer Capture**:
-The act of fetching and parsing a Job Offer's page via BrightData, given its source URL. A successful Capture produces the Job Offer record; a failed one (BrightData can't unlock or fetch the page) produces nothing — no record is persisted, and the user simply retries the URL.
-_Avoid_: Fetch, Import, Detection (reserved for Article Detection's automated-discovery meaning, which this is not — Capture is always a manual, single-URL act)
+The act of fetching and parsing a Job Offer's page via BrightData, given its source URL. Triggered either by the user pasting a URL directly, or by promoting a Job Lead. A successful Capture produces the Job Offer record; a failed one (BrightData can't unlock or fetch the page) produces nothing — no record is persisted.
+_Avoid_: Fetch, Import, Detection (reserved for Article Detection's automated-discovery meaning)
 
 **Job Offer Match**:
 The act of comparing a Job Offer's requirements against every resume-variants Variant (its stack/signals/summary metadata), producing a ranked list of Variants each carrying a qualitative fit level (Strong, Moderate, Weak) and a short written rationale. Never blocks anything that follows it — the user picks whichever Variant to proceed with, regardless of its fit level. A Job Offer can be re-matched at any time (e.g. after a new project is added to resume-variants); the new Match does not delete the previous one.
