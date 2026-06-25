@@ -66,6 +66,13 @@ type Config struct {
 	// BrightDataPort is the BrightData super-proxy port. Defaults to "22225",
 	// the standard Web Unlocker port.
 	BrightDataPort string
+
+	// AuthToken is the static pre-shared bearer token that gates every API
+	// request. When empty (the default) auth is disabled — local development
+	// works with no environment set. When set, the middleware rejects any
+	// request that does not carry a matching Authorization: Bearer header or
+	// nomi_token cookie.
+	AuthToken string
 }
 
 // Load reads configuration from the environment, applying local defaults for
@@ -88,6 +95,7 @@ func Load() (Config, error) {
 		BrightDataCustomer: os.Getenv("NOMI_BRIGHTDATA_CUSTOMER"),
 		BrightDataZone:     getenv("NOMI_BRIGHTDATA_ZONE", "web_unlocker"),
 		BrightDataPort:     getenv("NOMI_BRIGHTDATA_PORT", "22225"),
+		AuthToken:          os.Getenv("NOMI_AUTH_TOKEN"),
 	}
 	return cfg, nil
 }
@@ -102,9 +110,13 @@ func (c Config) String() string {
 	if c.BrightDataAPIKey != "" {
 		brightData = "set"
 	}
+	auth := "disabled"
+	if c.AuthToken != "" {
+		auth = "enabled"
+	}
 	return fmt.Sprintf(
-		"config{db=%s addr=%s ollama=%s model=%s resume-variants=%s brightdata=%s}",
-		c.DBPath, c.ServerAddr, c.OllamaHost, c.OllamaModel, c.ResumeVariantsPath, brightData,
+		"config{db=%s addr=%s ollama=%s model=%s resume-variants=%s brightdata=%s auth=%s}",
+		c.DBPath, c.ServerAddr, c.OllamaHost, c.OllamaModel, c.ResumeVariantsPath, brightData, auth,
 	)
 }
 

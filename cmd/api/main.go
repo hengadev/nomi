@@ -29,6 +29,7 @@ import (
 	"nomi/internal/resumevariants"
 	"nomi/internal/shared/config"
 	"nomi/internal/shared/db"
+	"nomi/internal/shared/httpx"
 	"nomi/internal/suggestion"
 )
 
@@ -135,7 +136,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              cfg.ServerAddr,
-		Handler:           mux,
+		Handler:           httpx.RequireToken(cfg.AuthToken, mux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
