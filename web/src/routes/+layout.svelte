@@ -4,6 +4,7 @@
 	import { ModeWatcher } from 'mode-watcher';
 	import PWAInstallPrompt from '$lib/components/PWAInstallPrompt.svelte';
 	import BottomNav from '$lib/components/BottomNav.svelte';
+	import TopNav from '$lib/components/TopNav.svelte';
 
 	let { children } = $props();
 </script>
@@ -12,6 +13,7 @@
 
 <ModeWatcher />
 <PWAInstallPrompt />
+<TopNav />
 
 {@render children()}
 
