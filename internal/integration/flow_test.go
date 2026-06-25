@@ -16,12 +16,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"nomi/internal/article"
 	"nomi/internal/generation"
 	"nomi/internal/inspiration"
+	"nomi/internal/jobapplication"
+	"nomi/internal/jobmatch"
+	"nomi/internal/joboffer"
 	"nomi/internal/query"
+	"nomi/internal/resumevariants"
 	"nomi/internal/shared/db"
 	"nomi/internal/shared/platform"
 	"nomi/internal/suggestion"
@@ -78,11 +84,157 @@ func (s *inspirationStub) GenerateSuggestions(ctx context.Context) ([]inspiratio
 	return out, nil
 }
 
+// stubFetcher is a deterministic stand-in for the BrightDataClient fetcher. By
+// default it returns a canned raw page derived from the URL (so distinct URLs
+// produce distinct pages and dedup is observable); tests set err to drive the
+// fetch-failure path through the wired handler. Setting err to the real
+// joboffer.ErrBrightDataNotConfigured exercises the exact failure shape the
+// default (not-configured) client produces when no BrightData account exists.
+type stubFetcher struct {
+	err error
+}
+
+func (s *stubFetcher) Fetch(_ context.Context, url string) (string, error) {
+	if s.err != nil {
+		return "", s.err
+	}
+	return "<html>raw job posting page for " + url + "</html>", nil
+}
+
+// stubExtractor is a deterministic stand-in for the Extractor: it returns the
+// same canned fields for every page, so the wired pipeline's fetch->extract->
+// upsert path is exercised end to end without a live Ollama call.
+type stubExtractor struct{}
+
+func (stubExtractor) Extract(_ context.Context, rawPage string) (joboffer.CapturedFields, error) {
+	return joboffer.CapturedFields{
+		Title:       "Senior Backend Engineer",
+		Company:     "Acme",
+		Location:    "Remote",
+		Description: "Build Go services. Page bytes: " + strconv.Itoa(len(rawPage)),
+	}, nil
+}
+
+// stubVariantReader is a deterministic stand-in for resumevariants.Reader. It
+// returns a couple of real Variants plus one draft (excluded) Variant, so the
+// Match pipeline's eligible-filter (issue 009) is exercised in the wired stack:
+// the draft must never reach the model and never appear among the candidates.
+type stubVariantReader struct {
+	err error
+}
+
+func (s *stubVariantReader) ListVariants(_ context.Context) ([]resumevariants.Variant, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return []resumevariants.Variant{
+		mkVariant("backend_engineer", []string{"Go", "PostgreSQL"}, []string{"backend"}, "Go services in production", ""),
+		mkVariant("platform_engineer", []string{"Kubernetes"}, []string{"platform"}, "Infra tooling", ""),
+		mkVariant("not_yet_real", []string{"Zig"}, []string{"experimental"}, "draft", "PLANNED — not yet implemented"),
+	}, nil
+}
+
+// mkVariant builds a role Variant carrying a single project with the given flat
+// metadata, so a wired stub can expose Variants whose Stack()/Signals()/
+// Summary() aggregates behave like the real resumevariants.Reader's output.
+// status non-empty makes the Variant a draft (Excluded).
+func mkVariant(name string, stack, signals []string, summary, status string) resumevariants.Variant {
+	return resumevariants.Variant{
+		Name: name,
+		Projects: []resumevariants.Project{{
+			Name:    name,
+			Stack:   stack,
+			Signals: signals,
+			Summary: summary,
+			Status:  status,
+		}},
+	}
+}
+
+// stubMatchOllama is a deterministic stand-in for jobmatch.OllamaClient. By
+// default it returns a complete, valid ranking — one Candidate per input
+// Variant, best-fit first — so the wired Match pipeline is exercised end to end
+// without a live Ollama call. Tests override out/err to drive the validation
+// and failure branches.
+type stubMatchOllama struct {
+	override bool // when true, return out verbatim (no completeness fixing)
+	out      []jobmatch.Candidate
+	err      error
+}
+
+func (s *stubMatchOllama) Match(_ context.Context, _ jobmatch.JobOfferInput, variants []jobmatch.VariantInput) ([]jobmatch.Candidate, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.override {
+		return append([]jobmatch.Candidate(nil), s.out...), nil
+	}
+	// Default: one valid candidate per input variant, cycling fit levels so a
+	// multi-variant wired test sees a mix.
+	levels := []jobmatch.FitLevel{jobmatch.FitStrong, jobmatch.FitModerate, jobmatch.FitWeak}
+	out := make([]jobmatch.Candidate, 0, len(variants))
+	for i, v := range variants {
+		out = append(out, jobmatch.Candidate{
+			Variant:   v.Name,
+			FitLevel:  levels[i%len(levels)],
+			Rationale: fmt.Sprintf("why %s fits", v.Name),
+		})
+	}
+	return out, nil
+}
+
+// stubCoverLetterOllama is a deterministic stand-in for
+// jobapplication.OllamaClient. By default it returns a canned non-empty cover
+// letter grounded in the inputs; tests override letter/err to drive the
+// drafting and failure branches through the wired handler. It records the
+// variant it drafted against so a test can assert the right one was chosen.
+type stubCoverLetterOllama struct {
+	letter    string // when non-empty (default), returned verbatim
+	letterSet bool
+	err       error
+	lastVar   string
+}
+
+func (s *stubCoverLetterOllama) DraftCoverLetter(_ context.Context, _ jobapplication.JobOfferInput, variant jobapplication.VariantInput) (string, error) {
+	s.lastVar = variant.Name
+	if s.err != nil {
+		return "", s.err
+	}
+	if s.letterSet {
+		return s.letter, nil
+	}
+	return fmt.Sprintf("Dear %s team,\n\nMy %s work makes me a strong fit.\n\n— Gary", variant.Name, strings.Join(variant.Stack, "/")), nil
+}
+
+// stubBuilder is a deterministic stand-in for resumevariants.Builder. By
+// default it returns a fake PDF path for the requested variant; tests set err
+// to drive the build-failure path. It records the variant it was asked to build.
+type stubBuilder struct {
+	err     error
+	lastVar string
+	built   bool
+}
+
+func (s *stubBuilder) Build(_ context.Context, variant string) (resumevariants.BuildResult, error) {
+	s.lastVar = variant
+	s.built = true
+	if s.err != nil {
+		return resumevariants.BuildResult{}, s.err
+	}
+	return resumevariants.BuildResult{PDFPath: "/fake/resume/" + variant + ".pdf"}, nil
+}
+
 type harness struct {
-	mux    *http.ServeMux
-	db     *sql.DB
-	ollama *stubOllama
-	insp   *inspirationStub
+	mux         *http.ServeMux
+	db          *sql.DB
+	ollama      *stubOllama
+	insp        *inspirationStub
+	fetcher     *stubFetcher
+	extractor   *stubExtractor
+	matcher     *stubMatchOllama
+	variants    *stubVariantReader
+	coverLetter *stubCoverLetterOllama
+	builder     *stubBuilder
 }
 
 func newHarness(t *testing.T) *harness {
@@ -99,10 +251,55 @@ func newHarness(t *testing.T) *harness {
 	requests := generation.NewRepo(conn)
 	ollama := &stubOllama{}
 	insp := &inspirationStub{}
+	fetcher := &stubFetcher{}
+	extractor := &stubExtractor{}
+	matcher := &stubMatchOllama{}
+	variants := &stubVariantReader{}
+	coverLetter := &stubCoverLetterOllama{}
+	builder := &stubBuilder{}
 	// The article repo implements both Reader and Writer; the same value is
 	// wired into both roles, exactly as the composition root does.
 	svc := generation.NewService(requests, articles, articles, store, ollama)
-	view := query.New(articles, requests, store)
+	// Job Offer Capture is its own module mirroring article, with the BrightData
+	// fetcher and Ollama extractor injected — succeeding stubs here, so the wired
+	// pipeline (URL in, structured Job Offer out) is exercised end to end. The
+	// default (not-configured) fetcher is the one main wires when no key is set;
+	// it is driven through the same handler by stubbing fetcher.err with the real
+	// sentinel.
+	jobOfferModule := joboffer.New(conn, fetcher, extractor)
+	// Job Offer Match (issue 004) is its own module: it ranks a Job Offer
+	// against every resume-variants Variant in one Ollama call, persisting a
+	// Match. It depends on the job offer and resume-variants Readers by
+	// interface. The matcher stub returns a canned, valid ranking; the variant
+	// reader stub returns a couple of real Variants (plus an excluded draft, so
+	// the filter path is wired) so the wired pipeline is exercised end to end
+	// without a live Ollama call or the sibling repo on disk.
+	jobMatchModule := jobmatch.New(conn, jobOfferModule.Reader(), variants, matcher)
+	// Job Application (issue 005) is the commitment step: picking one Variant
+	// creates a separate record at Drafted, drafts a cover letter via one Ollama
+	// call, and builds the resume PDF via the resume-variants Builder. It
+	// depends on the job offer and resume-variants Readers by interface and
+	// re-checks the chosen Variant's exclusion independently of Match (issue
+	// 009). The cover-letter stub returns a canned letter; the builder stub
+	// returns a fake PDF path — so the wired pipeline is exercised end to end
+	// without a live Ollama call or the sibling repo on disk. It is constructed
+	// before the cross-module view, since the Job Application tracker (issue
+	// 008) joins each application to its parent Job Offer through the view.
+	jobApplicationModule := jobapplication.New(
+		conn,
+		jobOfferModule.Reader(),
+		variants,
+		coverLetter,
+		builder,
+	)
+	// The cross-module view is wired after the job modules exist, since its
+	// cross-module joins need each module's reader/store: the Job Offer browse
+	// list (issue 007) joins each offer to its most recent Match, and the Job
+	// Application tracker (issue 008) pairs each application with its parent
+	// Job Offer. It takes the job-offer Reader, job-match Store, and
+	// job-application Store by interface, alongside the article/request/
+	// suggestion readers the content-suggestion views use.
+	view := query.New(articles, requests, store, jobOfferModule.Reader(), jobMatchModule.Store(), jobApplicationModule.Store())
 
 	mux := http.NewServeMux()
 	generation.NewHandler(svc).Register(mux)
@@ -112,8 +309,11 @@ func newHarness(t *testing.T) *harness {
 	inspiration.NewHandler(inspiration.NewService(insp)).Register(mux)
 	query.NewHandler(view).Register(mux)
 	suggestion.NewHandler(store).Register(mux)
+	joboffer.NewHandler(jobOfferModule.Service()).Register(mux)
+	jobmatch.NewHandler(jobMatchModule.Service()).Register(mux)
+	jobapplication.NewHandler(jobApplicationModule.Service()).Register(mux)
 
-	return &harness{mux: mux, db: conn, ollama: ollama, insp: insp}
+	return &harness{mux: mux, db: conn, ollama: ollama, insp: insp, fetcher: fetcher, extractor: extractor, matcher: matcher, variants: variants, coverLetter: coverLetter, builder: builder}
 }
 
 func (h *harness) do(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
@@ -559,8 +759,8 @@ func TestRegenerateFlow_AddsSecondRequestScopedToSubset(t *testing.T) {
 		t.Fatalf("first create: %d %s", first.Code, first.Body.String())
 	}
 	var firstBody struct {
-		ArticleID   int64                  `json:"articleId"`
-		Request     struct {
+		ArticleID int64 `json:"articleId"`
+		Request   struct {
 			ID int64 `json:"id"`
 		} `json:"request"`
 		Suggestions []generationSuggestion `json:"suggestions"`
@@ -581,8 +781,8 @@ func TestRegenerateFlow_AddsSecondRequestScopedToSubset(t *testing.T) {
 
 	// 2. Regenerate, scoped to ONLY x — leaving the LinkedIn candidates alone.
 	regen := h.do(t, http.MethodPost, "/api/generation-requests", map[string]any{
-		"articleId":  firstBody.ArticleID,
-		"platforms":  []string{"x"},
+		"articleId": firstBody.ArticleID,
+		"platforms": []string{"x"},
 	})
 	if regen.Code != http.StatusOK {
 		t.Fatalf("regenerate: %d %s", regen.Code, regen.Body.String())
@@ -1427,4 +1627,1118 @@ func samePlatforms(a, b map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+// --- Job Offer Capture ---------------------------------------------------
+
+// jobOfferRecord mirrors joboffer.jobOfferJSON — the wire shape both POST
+// /api/job-offers and GET /api/job-offers/{id} return.
+type jobOfferRecord struct {
+	ID          int64  `json:"id"`
+	URL         string `json:"url"`
+	Title       string `json:"title"`
+	Company     string `json:"company"`
+	Location    string `json:"location"`
+	Description string `json:"description"`
+	CreatedAt   string `json:"createdAt"`
+}
+
+// TestJobOfferCapture_HappyPath is the headline capture contract end to end
+// through the wired handler: POST /api/job-offers {url} runs Capture and returns
+// a Job Offer carrying the captured fields, and GET /api/job-offers/{id} returns
+// the same record. This is the wired proof of the URL-in, structured-Job-Offer-
+// out pipeline that today's stub keeps buildable and tested.
+func TestJobOfferCapture_HappyPath(t *testing.T) {
+	h := newHarness(t)
+
+	rec := h.do(t, http.MethodPost, "/api/job-offers", map[string]any{
+		"url": "https://jobs.example.com/a",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var created jobOfferRecord
+	decode(t, rec, &created)
+	if created.ID == 0 {
+		t.Fatal("expected a non-zero id")
+	}
+	if created.URL != "https://jobs.example.com/a" {
+		t.Errorf("url = %q", created.URL)
+	}
+	if created.Title != "Senior Backend Engineer" || created.Company != "Acme" {
+		t.Errorf("captured fields not stored: %+v", created)
+	}
+
+	// GET the detail — the read model the detail page renders.
+	detail := h.do(t, http.MethodGet, fmt.Sprintf("/api/job-offers/%d", created.ID), nil)
+	if detail.Code != http.StatusOK {
+		t.Fatalf("GET status = %d, body %s", detail.Code, detail.Body.String())
+	}
+	var got jobOfferRecord
+	decode(t, detail, &got)
+	if got.ID != created.ID || got.Title != created.Title || got.Company != created.Company {
+		t.Fatalf("detail mismatch: got %+v, want %+v", got, created)
+	}
+}
+
+// TestJobOfferCapture_DedupsURL proves the upsert-by-URL dedup guarantee at the
+// wired level: capturing the same URL twice reuses the same id and never creates
+// a second row — mirroring article's behaviour, exactly as CONTEXT.md requires
+// for Job Offer Capture.
+func TestJobOfferCapture_DedupsURL(t *testing.T) {
+	h := newHarness(t)
+
+	first := h.do(t, http.MethodPost, "/api/job-offers", map[string]any{
+		"url": "https://jobs.example.com/same",
+	})
+	if first.Code != http.StatusOK {
+		t.Fatalf("first: %d %s", first.Code, first.Body.String())
+	}
+	var firstBody jobOfferRecord
+	decode(t, first, &firstBody)
+
+	second := h.do(t, http.MethodPost, "/api/job-offers", map[string]any{
+		"url": "https://jobs.example.com/same",
+	})
+	if second.Code != http.StatusOK {
+		t.Fatalf("second: %d %s", second.Code, second.Body.String())
+	}
+	var secondBody jobOfferRecord
+	decode(t, second, &secondBody)
+
+	if secondBody.ID != firstBody.ID {
+		t.Fatalf("same URL should reuse id: first=%d second=%d", firstBody.ID, secondBody.ID)
+	}
+
+	// Exactly one job_offers row exists.
+	var n int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_offers WHERE url = ?`, "https://jobs.example.com/same").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("expected 1 job_offers row, got %d", n)
+	}
+}
+
+// TestJobOfferCapture_NotConfiguredPersistsNothing proves the failed-Capture rule
+// at the wired level, using the real not-configured sentinel the default client
+// produces: the response is a clear, distinguishable 500 carrying the message,
+// and nothing is written — no job_offers row.
+func TestJobOfferCapture_NotConfiguredPersistsNothing(t *testing.T) {
+	h := newHarness(t)
+	// Drive the exact failure shape the default (not-configured) client emits
+	// today, through the same wired handler main registers.
+	h.fetcher.err = joboffer.ErrBrightDataNotConfigured
+
+	rec := h.do(t, http.MethodPost, "/api/job-offers", map[string]any{
+		"url": "https://jobs.example.com/x",
+	})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when capture fails, got %d %s", rec.Code, rec.Body.String())
+	}
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	decode(t, rec, &errBody)
+	if !strings.Contains(errBody.Error, "BrightData is not configured") {
+		t.Fatalf("error = %q, want it to mention BrightData is not configured", errBody.Error)
+	}
+
+	// Nothing persisted.
+	var n int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_offers`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("a failed capture must persist nothing, got %d rows", n)
+	}
+}
+
+// TestJobOfferCapture_Validation covers the input-validation branches at the
+// wired level: a missing URL and a malformed body each yield 400 before any
+// capture is attempted.
+func TestJobOfferCapture_Validation(t *testing.T) {
+	h := newHarness(t)
+
+	cases := []struct {
+		name string
+		body any
+	}{
+		{"missing url", map[string]any{}},
+		{"whitespace url", map[string]any{"url": "  "}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := h.do(t, http.MethodPost, "/api/job-offers", tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("want 400, got %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Malformed JSON body — sent raw, bypassing the harness's marshal helper.
+	req := httptest.NewRequest(http.MethodPost, "/api/job-offers", bytes.NewReader([]byte(`{not json`)))
+	req.Header.Set("Content-Type", "application/json")
+	recMalformed := httptest.NewRecorder()
+	h.mux.ServeHTTP(recMalformed, req)
+	if recMalformed.Code != http.StatusBadRequest {
+		t.Fatalf("malformed: want 400, got %d %s", recMalformed.Code, recMalformed.Body.String())
+	}
+}
+
+// TestJobOfferDetail_NotFound proves the wired detail endpoint answers a clear
+// 404 for an unknown id.
+func TestJobOfferDetail_NotFound(t *testing.T) {
+	h := newHarness(t)
+	rec := h.do(t, http.MethodGet, "/api/job-offers/99999", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// --- Job Offer Match -----------------------------------------------------
+
+// matchCandidate mirrors jobmatch.candidateJSON — one ranked entry in a Match.
+type matchCandidate struct {
+	ID        int64  `json:"id"`
+	Rank      int    `json:"rank"`
+	Variant   string `json:"variant"`
+	FitLevel  string `json:"fitLevel"`
+	Rationale string `json:"rationale"`
+}
+
+type matchRecord struct {
+	ID         int64            `json:"id"`
+	JobOfferID int64            `json:"jobOfferId"`
+	Candidates []matchCandidate `json:"candidates"`
+	CreatedAt  string           `json:"createdAt"`
+}
+
+// captureOfferForMatch is a helper that captures a Job Offer through the wired
+// stack and returns its id, so a match test has a real offer to point at. It
+// uses the succeeding stubs the harness wires by default.
+func captureOfferForMatch(t *testing.T, h *harness, url string) int64 {
+	t.Helper()
+	rec := h.do(t, http.MethodPost, "/api/job-offers", map[string]any{"url": url})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("capture offer: %d %s", rec.Code, rec.Body.String())
+	}
+	var offer jobOfferRecord
+	decode(t, rec, &offer)
+	return offer.ID
+}
+
+// TestJobMatch_HappyPath is the headline match contract end to end through the
+// wired handler: POST /api/job-offers/{id}/matches runs one Match and returns
+// its ranked candidates, one per eligible Variant, each carrying a qualitative
+// fit level. The draft Variant never appears among them.
+func TestJobMatch_HappyPath(t *testing.T) {
+	h := newHarness(t)
+	offerID := captureOfferForMatch(t, h, "https://jobs.example.com/match-a")
+
+	rec := h.do(t, http.MethodPost, fmt.Sprintf("/api/job-offers/%d/matches", offerID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create match: %d %s", rec.Code, rec.Body.String())
+	}
+	var m matchRecord
+	decode(t, rec, &m)
+	if m.ID == 0 {
+		t.Fatal("expected a non-zero match id")
+	}
+	if m.JobOfferID != offerID {
+		t.Errorf("jobOfferId = %d, want %d", m.JobOfferID, offerID)
+	}
+	// The eligible set is the two real Variants; the draft is excluded, so the
+	// ranking carries exactly two candidates.
+	if len(m.Candidates) != 2 {
+		t.Fatalf("expected 2 candidates (draft excluded), got %d", len(m.Candidates))
+	}
+	for i, c := range m.Candidates {
+		if c.Rank != i+1 {
+			t.Errorf("candidate %d rank = %d, want %d", i, c.Rank, i+1)
+		}
+		switch c.FitLevel {
+		case "strong", "moderate", "weak":
+		default:
+			t.Errorf("candidate %d fitLevel = %q, want one of strong/moderate/weak (never a score)", i, c.FitLevel)
+		}
+		if c.Variant == "not_yet_real" {
+			t.Errorf("candidate %d is the draft Variant, which must never be ranked", i)
+		}
+		if c.Rationale == "" {
+			t.Errorf("candidate %d has an empty rationale", i)
+		}
+	}
+
+	// Exactly one match row and two candidate rows on disk.
+	var matchCount, candCount int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_offer_matches WHERE job_offer_id = ?`, offerID).Scan(&matchCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_offer_match_candidates WHERE match_id = ?`, m.ID).Scan(&candCount); err != nil {
+		t.Fatal(err)
+	}
+	if matchCount != 1 || candCount != 2 {
+		t.Fatalf("on disk: matches=%d candidates=%d, want 1 and 2", matchCount, candCount)
+	}
+}
+
+// TestJobMatch_RerunKeepsOldMatches proves the headline "re-Match coexists"
+// acceptance criterion at the wired level: running Match twice on the same Job
+// Offer creates two distinct Match records, and the earlier one's candidates are
+// untouched and still retrievable via GET /api/job-offers/{id}/matches — most
+// recent first.
+func TestJobMatch_RerunKeepsOldMatches(t *testing.T) {
+	h := newHarness(t)
+	offerID := captureOfferForMatch(t, h, "https://jobs.example.com/match-rerun")
+
+	firstRec := h.do(t, http.MethodPost, fmt.Sprintf("/api/job-offers/%d/matches", offerID), nil)
+	if firstRec.Code != http.StatusOK {
+		t.Fatalf("first match: %d %s", firstRec.Code, firstRec.Body.String())
+	}
+	var first matchRecord
+	decode(t, firstRec, &first)
+
+	// Change the model's mind for the second run so the two Matches are visibly
+	// different (proving the first was not overwritten).
+	h.matcher.override = true
+	h.matcher.out = []jobmatch.Candidate{
+		{Variant: "backend_engineer", FitLevel: jobmatch.FitWeak, Rationale: "changed mind"},
+		{Variant: "platform_engineer", FitLevel: jobmatch.FitStrong, Rationale: "now strong"},
+	}
+	secondRec := h.do(t, http.MethodPost, fmt.Sprintf("/api/job-offers/%d/matches", offerID), nil)
+	if secondRec.Code != http.StatusOK {
+		t.Fatalf("second match: %d %s", secondRec.Code, secondRec.Body.String())
+	}
+	var second matchRecord
+	decode(t, secondRec, &second)
+	if first.ID == second.ID {
+		t.Fatal("re-match must create a NEW match record, not reuse the first")
+	}
+
+	// GET lists both, newest first, the older one's candidates intact.
+	listRec := h.do(t, http.MethodGet, fmt.Sprintf("/api/job-offers/%d/matches", offerID), nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list matches: %d %s", listRec.Code, listRec.Body.String())
+	}
+	var list struct {
+		Matches []matchRecord `json:"matches"`
+	}
+	decode(t, listRec, &list)
+	if len(list.Matches) != 2 {
+		t.Fatalf("expected 2 matches listed, got %d", len(list.Matches))
+	}
+	if list.Matches[0].ID != second.ID {
+		t.Errorf("expected newest match (id %d) first, got id %d", second.ID, list.Matches[0].ID)
+	}
+	if list.Matches[1].ID != first.ID {
+		t.Errorf("expected older match (id %d) second, got id %d", first.ID, list.Matches[1].ID)
+	}
+	if len(list.Matches[1].Candidates) != len(first.Candidates) {
+		t.Errorf("older match candidates changed: got %d, want %d", len(list.Matches[1].Candidates), len(first.Candidates))
+	}
+
+	// Still exactly one job_offers row and two match rows on disk.
+	var offerCount, matchCount int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_offers WHERE id = ?`, offerID).Scan(&offerCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_offer_matches WHERE job_offer_id = ?`, offerID).Scan(&matchCount); err != nil {
+		t.Fatal(err)
+	}
+	if offerCount != 1 {
+		t.Fatalf("re-match must not create job offers; total = %d", offerCount)
+	}
+	if matchCount != 2 {
+		t.Fatalf("expected 2 match rows, got %d", matchCount)
+	}
+}
+
+// TestJobMatch_UnknownOfferIs404 proves the unknown-offer path at the wired
+// level: a match against an id that does not exist returns a clear 404 and
+// creates nothing.
+func TestJobMatch_UnknownOfferIs404(t *testing.T) {
+	h := newHarness(t)
+
+	rec := h.do(t, http.MethodPost, "/api/job-offers/99999/matches", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d %s", rec.Code, rec.Body.String())
+	}
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	decode(t, rec, &errBody)
+	if errBody.Error == "" {
+		t.Fatal("expected a clear error message")
+	}
+
+	var matchCount int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_offer_matches`).Scan(&matchCount); err != nil {
+		t.Fatal(err)
+	}
+	if matchCount != 0 {
+		t.Fatalf("unknown offer must create nothing, got %d match rows", matchCount)
+	}
+}
+
+// TestJobMatch_ModelFailureIs500AndPersistsNothing proves the failure contract
+// at the wired level: when the model fails, the endpoint answers a clear 500 and
+// nothing is written — no match row, no candidate rows.
+func TestJobMatch_ModelFailureIs500AndPersistsNothing(t *testing.T) {
+	h := newHarness(t)
+	offerID := captureOfferForMatch(t, h, "https://jobs.example.com/match-fail")
+	h.matcher.err = errors.New("ollama: connection refused")
+
+	rec := h.do(t, http.MethodPost, fmt.Sprintf("/api/job-offers/%d/matches", offerID), nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on model failure, got %d %s", rec.Code, rec.Body.String())
+	}
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	decode(t, rec, &errBody)
+	if errBody.Error == "" {
+		t.Fatal("expected a clear error message")
+	}
+
+	var matchCount, candCount int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_offer_matches`).Scan(&matchCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_offer_match_candidates`).Scan(&candCount); err != nil {
+		t.Fatal(err)
+	}
+	if matchCount != 0 || candCount != 0 {
+		t.Fatalf("model failure must persist nothing: matches=%d candidates=%d", matchCount, candCount)
+	}
+}
+
+// TestJobMatch_ListEmptyReturnsArray confirms a Job Offer with no Matches yet
+// yields a 200 with an empty array (not null), so the frontend renders a clean
+// empty state.
+func TestJobMatch_ListEmptyReturnsArray(t *testing.T) {
+	h := newHarness(t)
+	offerID := captureOfferForMatch(t, h, "https://jobs.example.com/match-empty")
+
+	rec := h.do(t, http.MethodGet, fmt.Sprintf("/api/job-offers/%d/matches", offerID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	// The body must be {"matches": []}, not {"matches": null}.
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"matches":[]`)) {
+		t.Fatalf("expected an empty matches array, got %s", rec.Body.String())
+	}
+}
+
+// --- Job Offer browse list (issue 007) ----------------------------------
+
+// jobOfferSummaryRecord mirrors query.jobOfferSummaryJSON — one row of the
+// /jobs browse list: a captured Job Offer plus a glance at its most recent
+// Match (the top-fit Variant), when one has been run. The match-glance fields
+// are omitted by the handler when no Match exists, so they decode as zero here.
+type jobOfferSummaryRecord struct {
+	ID          int64  `json:"id"`
+	URL         string `json:"url"`
+	Title       string `json:"title"`
+	Company     string `json:"company"`
+	Location    string `json:"location"`
+	CreatedAt   string `json:"createdAt"`
+	Matched     bool   `json:"matched"`
+	TopVariant  string `json:"topVariant"`
+	TopFitLevel string `json:"topFitLevel"`
+	MatchedAt   string `json:"matchedAt"`
+}
+
+// TestJobOfferList_NewestFirstWithMatchGlance is the headline browse contract
+// (issue 007) through the wired stack: GET /api/job-offers returns every
+// captured Job Offer, most recently captured first, each carrying a glance at
+// its most recent Match — and offers with no Match yet still appear, clearly
+// unmatched, rather than being dropped.
+func TestJobOfferList_NewestFirstWithMatchGlance(t *testing.T) {
+	h := newHarness(t)
+	// Capture two distinct offers; the first gets Matched, the second stays bare.
+	matchedID := captureOfferForMatch(t, h, "https://jobs.example.com/browse-matched")
+	bareID := captureOfferForMatch(t, h, "https://jobs.example.com/browse-bare")
+
+	// Run one Match on the first offer. The default matcher stub ranks the two
+	// real Variants cycling strong/moderate, so rank 1 (the top fit) is
+	// backend_engineer / strong.
+	if rec := h.do(t, http.MethodPost, fmt.Sprintf("/api/job-offers/%d/matches", matchedID), nil); rec.Code != http.StatusOK {
+		t.Fatalf("create match: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec := h.do(t, http.MethodGet, "/api/job-offers", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/job-offers: %d %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		JobOffers []jobOfferSummaryRecord `json:"jobOffers"`
+	}
+	decode(t, rec, &body)
+	if len(body.JobOffers) != 2 {
+		t.Fatalf("expected both offers (matched + bare), got %d", len(body.JobOffers))
+	}
+
+	// Newest captured first: the bare offer was captured second (higher id), so
+	// it leads the list.
+	if body.JobOffers[0].ID != bareID {
+		t.Errorf("expected newest-captured (id %d) first, got id %d", bareID, body.JobOffers[0].ID)
+	}
+
+	byID := map[int64]jobOfferSummaryRecord{}
+	for _, o := range body.JobOffers {
+		byID[o.ID] = o
+	}
+
+	bare := byID[bareID]
+	if bare.Matched {
+		t.Errorf("bare offer should be unmatched, got matched with topFit %q", bare.TopFitLevel)
+	}
+	if bare.TopVariant != "" || bare.TopFitLevel != "" {
+		t.Errorf("bare offer should carry no match glance, got variant %q fit %q", bare.TopVariant, bare.TopFitLevel)
+	}
+
+	m := byID[matchedID]
+	if !m.Matched {
+		t.Fatal("matched offer should report matched=true")
+	}
+	if m.TopVariant != "backend_engineer" {
+		t.Errorf("topVariant = %q, want backend_engineer", m.TopVariant)
+	}
+	if m.TopFitLevel != "strong" {
+		t.Errorf("topFitLevel = %q, want strong", m.TopFitLevel)
+	}
+	if m.MatchedAt == "" {
+		t.Error("matched offer should carry a matchedAt timestamp")
+	}
+}
+
+// TestJobOfferList_EmptyReturnsArray confirms a fresh store yields
+// {"jobOffers": []} (an array, not null) so the frontend renders the empty
+// state rather than a null deref.
+func TestJobOfferList_EmptyReturnsArray(t *testing.T) {
+	h := newHarness(t)
+	rec := h.do(t, http.MethodGet, "/api/job-offers", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"jobOffers":[]`)) {
+		t.Fatalf("expected an empty jobOffers array, got %s", rec.Body.String())
+	}
+}
+
+// --- Job Application -----------------------------------------------------
+
+// applicationRecord mirrors jobapplication.applicationJSON — the wire shape
+// POST /api/job-offers/{id}/applications, GET /api/job-applications/{id}, and
+// PUT /api/job-applications/{id}/cover-letter all return.
+type applicationRecord struct {
+	ID            int64  `json:"id"`
+	JobOfferID    int64  `json:"jobOfferId"`
+	Variant       string `json:"variant"`
+	CoverLetter   string `json:"coverLetter"`
+	ResumePDFPath string `json:"resumePdfPath"`
+	Status        string `json:"status"`
+	CreatedAt     string `json:"createdAt"`
+	UpdatedAt     string `json:"updatedAt"`
+}
+
+// applicationSummaryRecord mirrors query.jobApplicationSummaryJSON — one row
+// of the Job Application tracker (GET /api/job-applications): a Job Application
+// paired with its parent Job Offer's identity (title/company), the chosen
+// Variant, and the current Status.
+type applicationSummaryRecord struct {
+	ID         int64  `json:"id"`
+	JobOfferID int64  `json:"jobOfferId"`
+	Variant    string `json:"variant"`
+	Status     string `json:"status"`
+	Title      string `json:"title"`
+	Company    string `json:"company"`
+	CreatedAt  string `json:"createdAt"`
+	UpdatedAt  string `json:"updatedAt"`
+}
+
+// TestJobApplication_HappyPath is the headline commitment contract end to end
+// through the wired handler: POST /api/job-offers/{id}/applications
+// {variantName} creates a separate Job Application record at the drafted
+// status, drafts a cover letter, builds the resume PDF, and GET returns the
+// record with the letter text and the PDF path. The chosen Variant (a real one)
+// is usable regardless of how it would have scored in a Match.
+func TestJobApplication_HappyPath(t *testing.T) {
+	h := newHarness(t)
+	offerID := captureOfferForMatch(t, h, "https://jobs.example.com/apply-a")
+
+	create := h.do(t, http.MethodPost, fmt.Sprintf("/api/job-offers/%d/applications", offerID), map[string]any{
+		"variantName": "backend_engineer",
+	})
+	if create.Code != http.StatusOK {
+		t.Fatalf("create application: %d %s", create.Code, create.Body.String())
+	}
+	var created applicationRecord
+	decode(t, create, &created)
+	if created.ID == 0 {
+		t.Fatal("expected a non-zero id")
+	}
+	if created.JobOfferID != offerID {
+		t.Errorf("jobOfferId = %d, want %d", created.JobOfferID, offerID)
+	}
+	if created.Variant != "backend_engineer" {
+		t.Errorf("variant = %q", created.Variant)
+	}
+	if created.Status != "drafted" {
+		t.Errorf("status = %q, want drafted", created.Status)
+	}
+	if created.CoverLetter == "" {
+		t.Error("expected a drafted cover letter")
+	}
+	if created.ResumePDFPath != "/fake/resume/backend_engineer.pdf" {
+		t.Errorf("resumePdfPath = %q", created.ResumePDFPath)
+	}
+	// The cover letter was drafted against the chosen Variant, and the PDF
+	// built for it.
+	if h.coverLetter.lastVar != "backend_engineer" {
+		t.Errorf("cover letter drafted for %q, want backend_engineer", h.coverLetter.lastVar)
+	}
+	if h.builder.lastVar != "backend_engineer" {
+		t.Errorf("resume built for %q, want backend_engineer", h.builder.lastVar)
+	}
+
+	// Exactly one application row on disk; the Job Offer is untouched (the
+	// application is a separate record, ADR 0003) and no second Job Offer was
+	// created.
+	var appCount, offerCount int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_applications WHERE job_offer_id = ?`, offerID).Scan(&appCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_offers WHERE id = ?`, offerID).Scan(&offerCount); err != nil {
+		t.Fatal(err)
+	}
+	if appCount != 1 || offerCount != 1 {
+		t.Fatalf("on disk: applications=%d job_offers=%d, want 1 and 1", appCount, offerCount)
+	}
+
+	// GET returns the same record, cover letter text and PDF path included.
+	get := h.do(t, http.MethodGet, fmt.Sprintf("/api/job-applications/%d", created.ID), nil)
+	if get.Code != http.StatusOK {
+		t.Fatalf("get application: %d %s", get.Code, get.Body.String())
+	}
+	var got applicationRecord
+	decode(t, get, &got)
+	if got.ID != created.ID || got.CoverLetter != created.CoverLetter || got.ResumePDFPath != created.ResumePDFPath {
+		t.Fatalf("get mismatch: got %+v, want %+v", got, created)
+	}
+}
+
+// TestJobApplication_RejectsDraftVariant is issue 009's independent re-check at
+// the wired level: naming a draft Variant directly (bypassing Match's own
+// filtering) is rejected with a 400, drafts nothing, builds nothing, and
+// creates no record.
+func TestJobApplication_RejectsDraftVariant(t *testing.T) {
+	h := newHarness(t)
+	offerID := captureOfferForMatch(t, h, "https://jobs.example.com/apply-draft")
+
+	rec := h.do(t, http.MethodPost, fmt.Sprintf("/api/job-offers/%d/applications", offerID), map[string]any{
+		"variantName": "not_yet_real", // the draft Variant the stub reader exposes
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a draft variant, got %d %s", rec.Code, rec.Body.String())
+	}
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	decode(t, rec, &errBody)
+	if errBody.Error == "" {
+		t.Fatal("expected a clear error message")
+	}
+
+	var appCount int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_applications`).Scan(&appCount); err != nil {
+		t.Fatal(err)
+	}
+	if appCount != 0 {
+		t.Fatalf("a draft variant must create nothing, got %d rows", appCount)
+	}
+	if h.builder.built {
+		t.Fatal("a draft variant must not build a resume PDF")
+	}
+}
+
+// TestJobApplication_UnknownOfferIs404 confirms an unknown Job Offer id yields a
+// clear 404 and creates nothing.
+func TestJobApplication_UnknownOfferIs404(t *testing.T) {
+	h := newHarness(t)
+	rec := h.do(t, http.MethodPost, "/api/job-offers/99999/applications", map[string]any{"variantName": "backend_engineer"})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d %s", rec.Code, rec.Body.String())
+	}
+	var appCount int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_applications`).Scan(&appCount); err != nil {
+		t.Fatal(err)
+	}
+	if appCount != 0 {
+		t.Fatalf("unknown offer must create nothing, got %d rows", appCount)
+	}
+}
+
+// TestJobApplication_DraftFailureIs500AndPersistsNothing confirms a cover-letter
+// drafting failure surfaces as a clear 500 and creates nothing (no half
+// application).
+func TestJobApplication_DraftFailureIs500AndPersistsNothing(t *testing.T) {
+	h := newHarness(t)
+	offerID := captureOfferForMatch(t, h, "https://jobs.example.com/apply-fail")
+	h.coverLetter.err = errors.New("ollama: connection refused")
+
+	rec := h.do(t, http.MethodPost, fmt.Sprintf("/api/job-offers/%d/applications", offerID), map[string]any{"variantName": "backend_engineer"})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d %s", rec.Code, rec.Body.String())
+	}
+	var appCount int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_applications`).Scan(&appCount); err != nil {
+		t.Fatal(err)
+	}
+	if appCount != 0 {
+		t.Fatalf("a draft failure must create nothing, got %d rows", appCount)
+	}
+	if h.builder.built {
+		t.Fatal("a draft failure must not reach the resume build")
+	}
+}
+
+// TestJobApplication_EditCoverLetterOverwritesInPlace proves the cover-letter
+// edit contract end to end through the wired handler: while the Job Application
+// is Drafted, PUT /api/job-applications/{id}/cover-letter overwrites the text in
+// place, and GET reflects the new wording.
+func TestJobApplication_EditCoverLetterOverwritesInPlace(t *testing.T) {
+	h := newHarness(t)
+	offerID := captureOfferForMatch(t, h, "https://jobs.example.com/apply-edit")
+
+	create := h.do(t, http.MethodPost, fmt.Sprintf("/api/job-offers/%d/applications", offerID), map[string]any{"variantName": "backend_engineer"})
+	if create.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", create.Code, create.Body.String())
+	}
+	var created applicationRecord
+	decode(t, create, &created)
+
+	edit := h.do(t, http.MethodPut, fmt.Sprintf("/api/job-applications/%d/cover-letter", created.ID), map[string]any{
+		"coverLetter": "Edited cover letter through the API.",
+	})
+	if edit.Code != http.StatusOK {
+		t.Fatalf("edit: %d %s", edit.Code, edit.Body.String())
+	}
+	var updated applicationRecord
+	decode(t, edit, &updated)
+	if updated.CoverLetter != "Edited cover letter through the API." {
+		t.Errorf("cover letter = %q, want the edited text", updated.CoverLetter)
+	}
+	if updated.Status != "drafted" {
+		t.Errorf("an edit must not change status, got %q", updated.Status)
+	}
+
+	// GET reflects the new wording.
+	get := h.do(t, http.MethodGet, fmt.Sprintf("/api/job-applications/%d", created.ID), nil)
+	var got applicationRecord
+	decode(t, get, &got)
+	if got.CoverLetter != "Edited cover letter through the API." {
+		t.Errorf("read model cover letter = %q", got.CoverLetter)
+	}
+}
+
+// TestJobApplication_EditCoverLetterLockedWhenNotDrafted proves the lock at the
+// wired level: once the Job Application's status has moved past Drafted (here
+// forced directly on the row, since the status transition is a later issue),
+// editing the cover letter is refused with a 409 and the wording is untouched.
+func TestJobApplication_EditCoverLetterLockedWhenNotDrafted(t *testing.T) {
+	h := newHarness(t)
+	offerID := captureOfferForMatch(t, h, "https://jobs.example.com/apply-lock")
+
+	create := h.do(t, http.MethodPost, fmt.Sprintf("/api/job-offers/%d/applications", offerID), map[string]any{"variantName": "backend_engineer"})
+	var created applicationRecord
+	decode(t, create, &created)
+
+	// Advance the record past Drafted directly on the row to stand up the
+	// locked state independently of the status-transition endpoint (out of
+	// scope for this issue).
+	if _, err := h.db.Exec(`UPDATE job_applications SET status = 'applied' WHERE id = ?`, created.ID); err != nil {
+		t.Fatalf("force applied: %v", err)
+	}
+
+	edit := h.do(t, http.MethodPut, fmt.Sprintf("/api/job-applications/%d/cover-letter", created.ID), map[string]any{
+		"coverLetter": "trying to edit after sending",
+	})
+	if edit.Code != http.StatusConflict {
+		t.Fatalf("expected 409 (locked), got %d %s", edit.Code, edit.Body.String())
+	}
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	decode(t, edit, &errBody)
+	if errBody.Error == "" {
+		t.Fatal("expected a clear error message")
+	}
+
+	// The wording is untouched on disk.
+	var body string
+	if err := h.db.QueryRow(`SELECT cover_letter FROM job_applications WHERE id = ?`, created.ID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body != created.CoverLetter {
+		t.Errorf("locked cover letter changed: got %q, want %q", body, created.CoverLetter)
+	}
+}
+
+// TestJobApplication_Validation covers the input-validation branches at the
+// wired level: a non-positive/non-integer offer id, a missing variant name, an
+// unknown variant, and a malformed body each yield 400 before anything is
+// drafted or built.
+func TestJobApplication_Validation(t *testing.T) {
+	h := newHarness(t)
+	offerID := captureOfferForMatch(t, h, "https://jobs.example.com/apply-v")
+
+	cases := []struct {
+		name   string
+		target string
+		body   any
+	}{
+		{"bad offer id", "/api/job-offers/notanint/applications", map[string]any{"variantName": "backend_engineer"}},
+		{"missing variant", fmt.Sprintf("/api/job-offers/%d/applications", offerID), map[string]any{}},
+		{"unknown variant", fmt.Sprintf("/api/job-offers/%d/applications", offerID), map[string]any{"variantName": "no_such"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := h.do(t, http.MethodPost, tc.target, tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("want 400, got %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+// TestJobApplication_GetNotFound confirms GET on an unknown application id
+// yields a 404.
+func TestJobApplication_GetNotFound(t *testing.T) {
+	h := newHarness(t)
+	rec := h.do(t, http.MethodGet, "/api/job-applications/99999", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// --- Job Application status transitions (issue 006) ----------------------
+
+// createApplicationForStatusTest is a small helper: captures a fresh Job Offer
+// and creates a Job Application for backend_engineer, returning its id. It is
+// the shared precondition for the status-transition tests.
+func createApplicationForStatusTest(t *testing.T, h *harness, url string) int64 {
+	t.Helper()
+	offerID := captureOfferForMatch(t, h, url)
+	rec := h.do(t, http.MethodPost, fmt.Sprintf("/api/job-offers/%d/applications", offerID), map[string]any{"variantName": "backend_engineer"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create application: %d %s", rec.Code, rec.Body.String())
+	}
+	var created applicationRecord
+	decode(t, rec, &created)
+	return created.ID
+}
+
+// TestJobApplication_StatusHappyChain is the headline status-transition
+// contract end to end through the wired handler: the full legal forward chain
+// Drafted -> Applied -> Interviewing -> Hired succeeds and persists at every
+// step, the cover letter wording is never altered, and GET reflects each new
+// status.
+func TestJobApplication_StatusHappyChain(t *testing.T) {
+	h := newHarness(t)
+	appID := createApplicationForStatusTest(t, h, "https://jobs.example.com/status-chain")
+
+	// Capture the original cover letter to assert it never changes.
+	before := h.do(t, http.MethodGet, fmt.Sprintf("/api/job-applications/%d", appID), nil)
+	var original applicationRecord
+	decode(t, before, &original)
+	if original.Status != "drafted" {
+		t.Fatalf("starting status = %q, want drafted", original.Status)
+	}
+
+	for _, next := range []string{"applied", "interviewing", "hired"} {
+		rec := h.do(t, http.MethodPut, fmt.Sprintf("/api/job-applications/%d/status", appID), map[string]any{"status": next})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("-> %s: want 200, got %d %s", next, rec.Code, rec.Body.String())
+		}
+		var updated applicationRecord
+		decode(t, rec, &updated)
+		if updated.Status != next {
+			t.Errorf("-> %s: status = %q", next, updated.Status)
+		}
+		if updated.CoverLetter != original.CoverLetter {
+			t.Errorf("-> %s: status change altered cover letter", next)
+		}
+	}
+
+	// Persisted: a single row now at hired.
+	var status string
+	if err := h.db.QueryRow(`SELECT status FROM job_applications WHERE id = ?`, appID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "hired" {
+		t.Errorf("on disk status = %q, want hired", status)
+	}
+	var n int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM job_applications WHERE id = ?`, appID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("expected exactly 1 row, got %d", n)
+	}
+}
+
+// TestJobApplication_StatusTerminalDirectlyFromApplied confirms the acceptance
+// criterion that Hired/Rejected/Withdrawn are each reachable directly from
+// Applied (not every hire involves a tracked Interviewing step) end to end.
+func TestJobApplication_StatusTerminalDirectlyFromApplied(t *testing.T) {
+	for _, terminal := range []string{"hired", "rejected", "withdrawn"} {
+		t.Run(terminal, func(t *testing.T) {
+			h := newHarness(t)
+			appID := createApplicationForStatusTest(t, h, "https://jobs.example.com/direct-"+terminal)
+			// Drafted -> Applied.
+			if rec := h.do(t, http.MethodPut, fmt.Sprintf("/api/job-applications/%d/status", appID), map[string]any{"status": "applied"}); rec.Code != http.StatusOK {
+				t.Fatalf("apply: %d %s", rec.Code, rec.Body.String())
+			}
+			// Applied -> terminal directly.
+			rec := h.do(t, http.MethodPut, fmt.Sprintf("/api/job-applications/%d/status", appID), map[string]any{"status": terminal})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("Applied -> %s: want 200, got %d %s", terminal, rec.Code, rec.Body.String())
+			}
+			var got applicationRecord
+			decode(t, rec, &got)
+			if got.Status != terminal {
+				t.Errorf("status = %q, want %s", got.Status, terminal)
+			}
+		})
+	}
+}
+
+// TestJobApplication_StatusRejectsInvalidTransition confirms an illegal
+// transition end to end: Drafted -> Interviewing (skipping Applied) is rejected
+// with a 409 and changes nothing on disk.
+func TestJobApplication_StatusRejectsInvalidTransition(t *testing.T) {
+	h := newHarness(t)
+	appID := createApplicationForStatusTest(t, h, "https://jobs.example.com/invalid")
+
+	rec := h.do(t, http.MethodPut, fmt.Sprintf("/api/job-applications/%d/status", appID), map[string]any{"status": "interviewing"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for an invalid transition, got %d %s", rec.Code, rec.Body.String())
+	}
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	decode(t, rec, &errBody)
+	if errBody.Error == "" {
+		t.Fatal("expected a clear error message")
+	}
+
+	// Status unchanged on disk.
+	var status string
+	if err := h.db.QueryRow(`SELECT status FROM job_applications WHERE id = ?`, appID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "drafted" {
+		t.Errorf("invalid transition changed status to %q, want drafted", status)
+	}
+}
+
+// TestJobApplication_StatusTerminalIsLocked confirms a terminal status is
+// locked end to end: once Hired is reached, any move out of it is rejected with
+// a 409 and changes nothing.
+func TestJobApplication_StatusTerminalIsLocked(t *testing.T) {
+	h := newHarness(t)
+	appID := createApplicationForStatusTest(t, h, "https://jobs.example.com/terminal-lock")
+	// Reach Hired.
+	for _, next := range []string{"applied", "hired"} {
+		if rec := h.do(t, http.MethodPut, fmt.Sprintf("/api/job-applications/%d/status", appID), map[string]any{"status": next}); rec.Code != http.StatusOK {
+			t.Fatalf("-> %s: %d %s", next, rec.Code, rec.Body.String())
+		}
+	}
+
+	rec := h.do(t, http.MethodPut, fmt.Sprintf("/api/job-applications/%d/status", appID), map[string]any{"status": "interviewing"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 leaving a terminal status, got %d %s", rec.Code, rec.Body.String())
+	}
+	var status string
+	if err := h.db.QueryRow(`SELECT status FROM job_applications WHERE id = ?`, appID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "hired" {
+		t.Errorf("terminal status changed to %q, want hired", status)
+	}
+}
+
+// TestJobApplication_StatusValidation covers the wired input-validation and
+// not-found branches of the status endpoint.
+func TestJobApplication_StatusValidation(t *testing.T) {
+	h := newHarness(t)
+	appID := createApplicationForStatusTest(t, h, "https://jobs.example.com/status-v")
+
+	cases := []struct {
+		name       string
+		target     string
+		body       map[string]any
+		wantStatus int
+	}{
+		{"bad id", "/api/job-applications/notanint/status", map[string]any{"status": "applied"}, http.StatusBadRequest},
+		{"empty status", fmt.Sprintf("/api/job-applications/%d/status", appID), map[string]any{"status": "  "}, http.StatusBadRequest},
+		{"unknown status", fmt.Sprintf("/api/job-applications/%d/status", appID), map[string]any{"status": "sent"}, http.StatusBadRequest},
+		{"unknown application", "/api/job-applications/99999/status", map[string]any{"status": "applied"}, http.StatusNotFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := h.do(t, http.MethodPut, tc.target, tc.body)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("want %d, got %d %s", tc.wantStatus, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+// TestJobApplication_StatusLocksCoverLetter proves the cover-letter lock
+// boundary end to end through the wired handler: while Drafted, a cover-letter
+// edit succeeds; after the status endpoint advances the record to Applied, a
+// cover-letter edit is rejected with a 409 and the wording is untouched.
+func TestJobApplication_StatusLocksCoverLetter(t *testing.T) {
+	h := newHarness(t)
+	appID := createApplicationForStatusTest(t, h, "https://jobs.example.com/lock")
+
+	// Editable while Drafted.
+	edit := h.do(t, http.MethodPut, fmt.Sprintf("/api/job-applications/%d/cover-letter", appID), map[string]any{"coverLetter": "tweak before sending"})
+	if edit.Code != http.StatusOK {
+		t.Fatalf("edit while drafted: %d %s", edit.Code, edit.Body.String())
+	}
+
+	// Advance through the status endpoint.
+	apply := h.do(t, http.MethodPut, fmt.Sprintf("/api/job-applications/%d/status", appID), map[string]any{"status": "applied"})
+	if apply.Code != http.StatusOK {
+		t.Fatalf("apply: %d %s", apply.Code, apply.Body.String())
+	}
+	var applied applicationRecord
+	decode(t, apply, &applied)
+
+	// Now the cover letter is locked.
+	locked := h.do(t, http.MethodPut, fmt.Sprintf("/api/job-applications/%d/cover-letter", appID), map[string]any{"coverLetter": "tweak after sending"})
+	if locked.Code != http.StatusConflict {
+		t.Fatalf("want 409 (locked) after Applied, got %d %s", locked.Code, locked.Body.String())
+	}
+
+	// The wording is untouched on disk.
+	var body string
+	if err := h.db.QueryRow(`SELECT cover_letter FROM job_applications WHERE id = ?`, appID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body != applied.CoverLetter {
+		t.Errorf("locked cover letter changed: got %q, want %q", body, applied.CoverLetter)
+	}
+}
+
+// --- Job Application tracker list (issue 008) ---------------------------
+
+// captureOfferAndApply is a helper that captures a fresh Job Offer through the
+// wired stack and creates a Job Application for backend_engineer, returning both
+// ids. It is the shared precondition for the tracker-list tests.
+func captureOfferAndApply(t *testing.T, h *harness, url string) (appID, offerID int64) {
+	t.Helper()
+	offerID = captureOfferForMatch(t, h, url)
+	rec := h.do(t, http.MethodPost, fmt.Sprintf("/api/job-offers/%d/applications", offerID), map[string]any{"variantName": "backend_engineer"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create application: %d %s", rec.Code, rec.Body.String())
+	}
+	var created applicationRecord
+	decode(t, rec, &created)
+	return created.ID, offerID
+}
+
+// TestJobApplicationList_NewestActivityFirstJoinsOffer is the headline tracker
+// contract (issue 008) through the wired stack: GET /api/job-applications
+// returns every Job Application, most recently active first, each paired with
+// its parent Job Offer's identity (title/company), the chosen Variant, and the
+// current Status — including applications still at Drafted. Advancing an older
+// application's status through the status endpoint moves it to the front,
+// proving the recency-of-progress ordering the worklist is built over.
+func TestJobApplicationList_NewestActivityFirstJoinsOffer(t *testing.T) {
+	h := newHarness(t)
+
+	// Empty store first: an empty array (not null), so the frontend renders the
+	// empty state rather than a null deref.
+	firstRec := h.do(t, http.MethodGet, "/api/job-applications", nil)
+	if firstRec.Code != http.StatusOK {
+		t.Fatalf("GET empty: %d %s", firstRec.Code, firstRec.Body.String())
+	}
+	if !bytes.Contains(firstRec.Body.Bytes(), []byte(`"applications":[]`)) {
+		t.Fatalf("expected an empty applications array, got %s", firstRec.Body.String())
+	}
+
+	// Create two applications. The stub extractor captures every offer as
+	// "Senior Backend Engineer" @ "Acme", so both rows join that identity.
+	appA, offerA := captureOfferAndApply(t, h, "https://jobs.example.com/tracker-a")
+	appB, offerB := captureOfferAndApply(t, h, "https://jobs.example.com/tracker-b")
+	if offerA == offerB {
+		t.Fatal("the two applications should attach to distinct job offers")
+	}
+
+	// Advance the OLDER application (appA) through the status endpoint so its
+	// updated_at moves past appB's, making it the most recently active.
+	if rec := h.do(t, http.MethodPut, fmt.Sprintf("/api/job-applications/%d/status", appA), map[string]any{"status": "applied"}); rec.Code != http.StatusOK {
+		t.Fatalf("advance appA: %d %s", rec.Code, rec.Body.String())
+	}
+	// CURRENT_TIMESTAMP has second granularity — force a strictly-later timestamp
+	// so the ordering is unambiguous regardless of sub-second test timing.
+	if _, err := h.db.Exec(`UPDATE job_applications SET updated_at = datetime('now', '+2 seconds') WHERE id = ?`, appA); err != nil {
+		t.Fatalf("bump appA timestamp: %v", err)
+	}
+
+	rec := h.do(t, http.MethodGet, "/api/job-applications", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/job-applications: %d %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Applications []applicationSummaryRecord `json:"applications"`
+	}
+	decode(t, rec, &body)
+	if len(body.Applications) != 2 {
+		t.Fatalf("expected both applications, got %d", len(body.Applications))
+	}
+
+	// Most recently active first: appA was advanced, so it leads.
+	if body.Applications[0].ID != appA {
+		t.Errorf("expected the advanced application (id %d) first, got id %d", appA, body.Applications[0].ID)
+	}
+
+	byID := map[int64]applicationSummaryRecord{}
+	for _, a := range body.Applications {
+		byID[a.ID] = a
+	}
+
+	// appA was advanced to applied; its row carries the new status.
+	aRow := byID[appA]
+	if aRow.Status != "applied" {
+		t.Errorf("appA status = %q, want applied", aRow.Status)
+	}
+	if aRow.Variant != "backend_engineer" {
+		t.Errorf("appA variant = %q, want backend_engineer", aRow.Variant)
+	}
+	// The parent offer identity is joined in.
+	if aRow.Title != "Senior Backend Engineer" {
+		t.Errorf("appA title = %q, want Senior Backend Engineer", aRow.Title)
+	}
+	if aRow.Company != "Acme" {
+		t.Errorf("appA company = %q, want Acme", aRow.Company)
+	}
+	if aRow.JobOfferID != offerA {
+		t.Errorf("appA jobOfferId = %d, want %d (the join must wire the right offer)", aRow.JobOfferID, offerA)
+	}
+
+	// appB is still Drafted and still appears — Drafted applications are tracked,
+	// not filtered out.
+	bRow := byID[appB]
+	if bRow.Status != "drafted" {
+		t.Errorf("appB status = %q, want drafted (Drafted applications must appear)", bRow.Status)
+	}
+	if bRow.JobOfferID != offerB {
+		t.Errorf("appB jobOfferId = %d, want %d", bRow.JobOfferID, offerB)
+	}
 }
