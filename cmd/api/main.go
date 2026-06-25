@@ -23,6 +23,7 @@ import (
 	"nomi/internal/generation"
 	"nomi/internal/inspiration"
 	"nomi/internal/query"
+	"nomi/internal/resumevariants"
 	"nomi/internal/shared/config"
 	"nomi/internal/shared/db"
 	"nomi/internal/suggestion"
@@ -59,6 +60,12 @@ func main() {
 	// module: they have no Article input and persist nothing, so the module
 	// owns only an adapter and a validating service (no repository, no db).
 	inspirationModule := inspiration.New(cfg.OllamaHost, cfg.OllamaModel)
+	// resume-variants is read-only infrastructure: it parses the sibling
+	// project's Metadata Headers off the filesystem on demand and persists
+	// nothing. It is the single cross-project coupling point (CONTEXT.md Job
+	// Application), consumed later by Job Offer Match (issue 004); the read
+	// endpoint here lets it be verified against a real checkout.
+	resumeVariantsModule := resumevariants.New(cfg.ResumeVariantsPath, cfg.ResumeVariantsLang)
 	view := query.New(
 		articleModule.Reader(),
 		generationModule.RequestReader(),
@@ -71,6 +78,7 @@ func main() {
 	inspiration.NewHandler(inspirationModule.Service()).Register(mux)
 	query.NewHandler(view).Register(mux)
 	suggestion.NewHandler(suggestionModule.Store()).Register(mux)
+	resumevariants.NewHandler(resumeVariantsModule.Service()).Register(mux)
 
 	server := &http.Server{
 		Addr:              cfg.ServerAddr,

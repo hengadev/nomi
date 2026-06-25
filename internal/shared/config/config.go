@@ -23,6 +23,24 @@ type Config struct {
 
 	// OllamaModel is the model identifier to request from Ollama.
 	OllamaModel string
+
+	// ResumeVariantsPath is the filesystem path to the sibling resume-variants
+	// checkout root (the directory containing resume/). Nomi reads role + project
+	// Metadata Headers straight off this path (resume/Makefile's ROLES, the
+	// role .tex files, and the project headers they \input) — it is the single
+	// cross-project coupling point agreed in CONTEXT.md's Job Application
+	// section, so nothing else in Nomi touches this path directly. Same pattern
+	// as OllamaHost: an env var with a sensible local default pointing at the
+	// sibling checkout.
+	ResumeVariantsPath string
+
+	// ResumeVariantsLang is the language subfolder (en, fr, ...) Nomi reads
+	// role files from (resume/<lang>/gary_henry_<role>_resume.tex). resume-
+	// variants files each role and project once per language; a role file's
+	// \input paths carry their own language, so reading one role-file subfolder
+	// yields exactly one complete record per Variant with no duplicates and no
+	// half-translated headers. English by default.
+	ResumeVariantsLang string
 }
 
 // Load reads configuration from the environment, applying local defaults for
@@ -31,10 +49,12 @@ type Config struct {
 // added in later issues.
 func Load() (Config, error) {
 	cfg := Config{
-		DBPath:      getenv("NOMI_DB_PATH", "./data/nomi.db"),
-		ServerAddr:  getenv("NOMI_SERVER_ADDR", ":8080"),
-		OllamaHost:  getenv("NOMI_OLLAMA_HOST", "http://localhost:11434"),
-		OllamaModel: getenv("NOMI_OLLAMA_MODEL", "qwen2.5:3b"),
+		DBPath:             getenv("NOMI_DB_PATH", "./data/nomi.db"),
+		ServerAddr:         getenv("NOMI_SERVER_ADDR", ":8080"),
+		OllamaHost:         getenv("NOMI_OLLAMA_HOST", "http://localhost:11434"),
+		OllamaModel:        getenv("NOMI_OLLAMA_MODEL", "qwen2.5:3b"),
+		ResumeVariantsPath: getenv("NOMI_RESUME_VARIANTS_PATH", "../resume-variants"),
+		ResumeVariantsLang: getenv("NOMI_RESUME_VARIANTS_LANG", "en"),
 	}
 	return cfg, nil
 }
@@ -43,8 +63,8 @@ func Load() (Config, error) {
 // before this becomes anything other than a local single-user tool.
 func (c Config) String() string {
 	return fmt.Sprintf(
-		"config{db=%s addr=%s ollama=%s model=%s}",
-		c.DBPath, c.ServerAddr, c.OllamaHost, c.OllamaModel,
+		"config{db=%s addr=%s ollama=%s model=%s resume-variants=%s}",
+		c.DBPath, c.ServerAddr, c.OllamaHost, c.OllamaModel, c.ResumeVariantsPath,
 	)
 }
 
