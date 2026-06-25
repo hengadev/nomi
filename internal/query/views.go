@@ -1,11 +1,11 @@
 // Package query builds the read models the frontend needs — views that span
-// the article, generation, and suggestion modules.
+// the article, generation, suggestion, job-offer, and job-match modules.
 //
 // Per docs/prd/content-suggestion-capability.md, this aggregation lives outside
 // any single module: it takes each module's reader interface as a parameter
 // rather than forcing a dependency direction between modules that don't
-// otherwise need one. So this package imports all three modules' exported
-// reader interfaces, and none of those modules import each other.
+// otherwise need one. So this package imports those modules' exported reader
+// interfaces, and none of those modules import each other.
 package query
 
 import (
@@ -15,6 +15,8 @@ import (
 
 	"nomi/internal/article"
 	"nomi/internal/generation"
+	"nomi/internal/jobmatch"
+	"nomi/internal/joboffer"
 	"nomi/internal/shared/platform"
 	"nomi/internal/suggestion"
 )
@@ -47,6 +49,28 @@ type ArticleSummary struct {
 	LastActivityAt time.Time
 }
 
+// JobOfferSummary is one row of the Job Offer browse list (issue 007): a
+// captured Job Offer plus a glance at its most recent Job Offer Match — the
+// top-fit (rank 1) Variant and its qualitative fit level — so the list gives a
+// sense of fit at a glance without opening each offer. When no Match has been
+// run yet, Matched is false and the remaining fields are zero values; the row
+// still appears, clearly unmatched, rather than being omitted. Per CONTEXT.md a
+// Job Offer can sit unreviewed or be Matched repeatedly without ever having a
+// Job Application, and this view browses what's been captured regardless of
+// commitment, so neither Matching nor an application is a precondition for
+// appearing here.
+type JobOfferSummary struct {
+	Offer joboffer.JobOffer
+	// Matched reports whether at least one Match has been run for the offer.
+	Matched bool
+	// TopVariant is the Variant the most recent Match ranked #1 (best fit).
+	TopVariant string
+	// TopFitLevel is that top Variant's qualitative fit level (never a score).
+	TopFitLevel jobmatch.FitLevel
+	// MatchedAt is the most recent Match's created_at.
+	MatchedAt time.Time
+}
+
 // RequestWithSuggestions pairs a request with the suggestions it produced.
 type RequestWithSuggestions struct {
 	Request     generation.ContentGenerationRequest
@@ -64,16 +88,35 @@ type InboxArticle struct {
 	Suggestions []suggestion.Suggestion
 }
 
-// View composes the three modules' readers into cross-module read models.
+// View composes the modules' readers into cross-module read models.
 type View struct {
 	articles    article.Reader
 	requests    generation.RequestStore
 	suggestions suggestion.Store
+	offers      joboffer.Reader
+	matches     jobmatch.Store
 }
 
-// New builds a View from each module's reader interface.
-func New(articles article.Reader, requests generation.RequestStore, suggestions suggestion.Store) *View {
-	return &View{articles: articles, requests: requests, suggestions: suggestions}
+// New builds a View from each module's reader interface. The article, request,
+// and suggestion readers back the content-suggestion views (ArticleHistory,
+// ArticleDetail, ContentInbox); the job-offer reader and job-match store back
+// the Job Offer browse list (issue 007), which joins each offer to its most
+// recent Match. Each module is passed by interface, never by internals, so the
+// dependency direction stays one-way into this package.
+func New(
+	articles article.Reader,
+	requests generation.RequestStore,
+	suggestions suggestion.Store,
+	offers joboffer.Reader,
+	matches jobmatch.Store,
+) *View {
+	return &View{
+		articles:    articles,
+		requests:    requests,
+		suggestions: suggestions,
+		offers:      offers,
+		matches:     matches,
+	}
 }
 
 // ArticleDetail assembles the nested article view. An unknown article id yields
@@ -224,6 +267,55 @@ func (v *View) ContentInbox(ctx context.Context) ([]InboxArticle, error) {
 			continue
 		}
 		out = append(out, InboxArticle{Article: art, Suggestions: pending})
+	}
+	return out, nil
+}
+
+// JobOfferHistory builds the Job Offer browse list (issue 007): every captured
+// Job Offer, most recently captured first, each carrying a glance at its most
+// recent Match — the top-fit (rank 1) Variant and its qualitative fit level —
+// so the list gives a sense of fit at a glance without opening each offer.
+//
+// It is deliberately separate from the Job Application tracker (issue 008):
+// per CONTEXT.md a Job Offer can exist, sit unreviewed, or be Matched several
+// times without ever having a Job Application, so this view browses what's been
+// captured regardless of commitment. That means every captured offer appears —
+// offers with no Match yet are kept, clearly unmatched (Matched false), rather
+// than dropped like the inbox drops articles with no pending work.
+//
+// The composition mirrors ArticleHistory: one ListAll over the offers (the
+// index entry point, already ordered most-recent-captured-first), then a
+// per-offer fan-out over the match store. The match store's ListByJobOffer is
+// newest-Match-first with candidates in rank order, so the most recent Match's
+// first candidate is that Match's best fit — the glance this view surfaces. A
+// Match always has at least one candidate, so matches[0].Candidates[0] is safe
+// once any Match exists; offers with none stay unmatched.
+func (v *View) JobOfferHistory(ctx context.Context) ([]JobOfferSummary, error) {
+	offers, err := v.offers.ListAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]JobOfferSummary, 0, len(offers))
+	for _, o := range offers {
+		summary := JobOfferSummary{Offer: o}
+
+		matches, err := v.matches.ListByJobOffer(ctx, o.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(matches) > 0 {
+			latest := matches[0]
+			if len(latest.Candidates) > 0 {
+				top := latest.Candidates[0] // rank order: index 0 is the #1 fit
+				summary.Matched = true
+				summary.TopVariant = top.Variant
+				summary.TopFitLevel = top.FitLevel
+				summary.MatchedAt = latest.Match.CreatedAt
+			}
+		}
+
+		out = append(out, summary)
 	}
 	return out, nil
 }

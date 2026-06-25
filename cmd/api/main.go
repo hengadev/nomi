@@ -101,6 +101,8 @@ func main() {
 		articleModule.Reader(),
 		generationModule.RequestReader(),
 		suggestionModule.Store(),
+		jobOfferModule.Reader(),
+		jobMatchModule.Store(),
 	)
 
 	mux := http.NewServeMux()

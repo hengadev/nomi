@@ -310,3 +310,172 @@ export const PLATFORMS: { value: Platform; label: string; hint: string }[] = [
 export function platformLabel(p: Platform): string {
 	return PLATFORMS.find((x) => x.value === p)?.label ?? p;
 }
+
+// --- Job Offers ----------------------------------------------------------
+
+/** A captured Job Offer — a job posting from an external job board, captured
+ * into Nomi by pasting its source URL. The captured fields (title/company/
+ * location/description) come from Job Offer Capture; today Capture is stubbed,
+ * so the only path to a real Job Offer record is once a BrightData adapter is
+ * wired (issue 003). Mirrors joboffer.jobOfferJSON in the Go backend. */
+export interface JobOffer {
+	id: number;
+	url: string;
+	title: string;
+	company: string;
+	location: string;
+	description: string;
+	createdAt: string;
+}
+
+/** POST /api/job-offers — runs Job Offer Capture for the given source URL and
+ * returns the captured (or reused) Job Offer. A failed Capture — today, the
+ * default "BrightData is not configured" stub — rejects with a clear error and
+ * persists nothing. The caller surfaces that error rather than navigating to a
+ * detail page, so the user can retry the URL. */
+export async function captureJobOffer(url: string): Promise<JobOffer> {
+	const res = await fetch('/api/job-offers', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ url })
+	});
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to capture job offer'));
+	}
+	return (await res.json()) as JobOffer;
+}
+
+/** Fetch one Job Offer by id. Uses the provided `fetch` so it works under
+ * SvelteKit SSR/load. */
+export async function fetchJobOffer(id: string | number, fetchFn: typeof fetch): Promise<JobOffer> {
+	const res = await fetchFn(`/api/job-offers/${id}`);
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to load job offer'), {
+			cause: { status: res.status }
+		});
+	}
+	return (await res.json()) as JobOffer;
+}
+
+/** One row of the Job Offer browse list (GET /api/job-offers): a captured Job
+ * Offer plus a glance at its most recent Match — the top-fit Variant and its
+ * qualitative fit level — when one has been run. An offer with no Match yet
+ * still appears, with `matched` false; the match-glance fields are then
+ * absent. Bodies (the description) are intentionally not included — the list
+ * is an index into the per-offer detail page. */
+export interface JobOfferSummary {
+	id: number;
+	url: string;
+	title: string;
+	company: string;
+	location: string;
+	createdAt: string;
+	/** Whether at least one Match has been run for the offer. */
+	matched: boolean;
+	/** The Variant the most recent Match ranked #1 (best fit). Only present
+	 * when `matched` is true. */
+	topVariant?: string;
+	/** That top Variant's qualitative fit level (never a score). Only present
+	 * when `matched` is true. */
+	topFitLevel?: FitLevel;
+	/** The most recent Match's timestamp. Only present when `matched` is true. */
+	matchedAt?: string;
+}
+
+/** The Job Offer browse list response (GET /api/job-offers): every captured Job
+ * Offer, most recently captured first, each with a glance at its most recent
+ * Match. The read is live, so newly captured offers and fresh Matches appear
+ * without a server restart. */
+export interface JobOfferList {
+	jobOffers: JobOfferSummary[];
+}
+
+/** GET /api/job-offers — the Job Offer browse list (issue 007). Returns every
+ * captured Job Offer, most recently captured first, each carrying a glance at
+ * its most recent Match (the top-fit Variant's qualitative fit level) when one
+ * has been run. Offers with no Match yet still appear with `matched` false —
+ * the list browses what's been captured regardless of whether it has been
+ * Matched or pursued. Uses the provided `fetch` so it works under SvelteKit
+ * SSR/load. */
+export async function fetchJobOffers(fetchFn: typeof fetch): Promise<JobOfferList> {
+	const res = await fetchFn('/api/job-offers');
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to load job offers'), {
+			cause: { status: res.status }
+		});
+	}
+	return (await res.json()) as JobOfferList;
+}
+
+// --- Job Offer Match ------------------------------------------------------
+
+/** The qualitative fit level of one Variant against a Job Offer. Per the
+ * backend's CONTEXT.md, fit is qualitative by design — there is deliberately no
+ * numeric score, so this is an enum, not a number. Mirrors jobmatch.FitLevel. */
+export type FitLevel = 'strong' | 'moderate' | 'weak';
+
+/** One ranked Candidate in a Job Offer Match: a resume-variants Variant's
+ * qualitative fit against the offer, plus the model's short rationale. Rank is
+ * the position in the Match's best-fit-first order. Mirrors
+ * jobmatch.candidateJSON. */
+export interface MatchCandidate {
+	id: number;
+	rank: number;
+	variant: string;
+	fitLevel: FitLevel;
+	rationale: string;
+}
+
+/** One Job Offer Match run: a single Ollama call that ranked every eligible
+ * Variant against the offer, carrying its ranked Candidates nested. A Job Offer
+ * can have many Matches over time; each is its own record and the earlier ones
+ * are kept. Mirrors jobmatch.matchJSON. */
+export interface JobOfferMatch {
+	id: number;
+	jobOfferId: number;
+	candidates: MatchCandidate[];
+	createdAt: string;
+}
+
+/** POST /api/job-offers/{id}/matches — runs a NEW Job Offer Match for the given
+ * Job Offer and returns the persisted Match with its ranked candidates. Each
+ * candidate carries a qualitative fit level (never a score); draft Variants are
+ * excluded entirely. A re-Match creates a new record; earlier Matches are kept.
+ * An unknown Job Offer id rejects with a clear error (404) and creates nothing. */
+export async function runJobMatch(jobOfferId: number): Promise<JobOfferMatch> {
+	const res = await fetch(`/api/job-offers/${jobOfferId}/matches`, { method: 'POST' });
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to run match'));
+	}
+	return (await res.json()) as JobOfferMatch;
+}
+
+/** GET /api/job-offers/{id}/matches — lists every Match run for the Job Offer,
+ * most recent first, each with its ranked candidates nested. Older Matches are
+ * kept, not discarded. Uses the provided `fetch` so it works under SvelteKit
+ * SSR/load. */
+export async function fetchJobMatches(
+	jobOfferId: string | number,
+	fetchFn: typeof fetch
+): Promise<JobOfferMatch[]> {
+	const res = await fetchFn(`/api/job-offers/${jobOfferId}/matches`);
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to load matches'), {
+			cause: { status: res.status }
+		});
+	}
+	const body = (await res.json()) as { matches: JobOfferMatch[] };
+	return body.matches;
+}
+
+/** A short, capitalized label for a fit level, for display. */
+export function fitLevelLabel(level: FitLevel): string {
+	switch (level) {
+		case 'strong':
+			return 'Strong';
+		case 'moderate':
+			return 'Moderate';
+		case 'weak':
+			return 'Weak';
+	}
+}

@@ -4,9 +4,11 @@
 	import Lightbulb from '@lucide/svelte/icons/lightbulb';
 	import Inbox from '@lucide/svelte/icons/inbox';
 	import History from '@lucide/svelte/icons/history';
+	import Briefcase from '@lucide/svelte/icons/briefcase';
 
 	const tabs = [
 		{ href: '/', label: 'New', icon: SquarePen },
+		{ href: '/jobs', label: 'Jobs', icon: Briefcase },
 		{ href: '/ideas', label: 'Ideas', icon: Lightbulb },
 		{ href: '/inbox', label: 'Inbox', icon: Inbox },
 		{ href: '/articles', label: 'History', icon: History }

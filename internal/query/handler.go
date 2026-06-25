@@ -27,6 +27,14 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// /api/inbox alongside the /api/articles collection rather than nested under
 	// /api/articles/{id}. It mirrors the frontend's permanent /inbox route.
 	mux.HandleFunc("GET /api/inbox", h.ContentInbox)
+	// The Job Offer collection (issue 007) lives on this cross-module view rather
+	// than on the joboffer handler: each row joins a Job Offer to its most recent
+	// Match (a jobmatch concern), exactly as GET /api/articles joins articles to
+	// their requests. The per-offer detail route GET /api/job-offers/{id}
+	// (issue 002) stays on the joboffer handler; only the collection is here. The
+	// method-scoped pattern is disjoint from that detail route and from the
+	// joboffer handler's POST /api/job-offers, so all three coexist on one mux.
+	mux.HandleFunc("GET /api/job-offers", h.JobOffers)
 }
 
 // articleDetailJSON is the nested JSON shape returned by GET /api/articles/{id}:
@@ -110,6 +118,33 @@ type articleSummaryJSON struct {
 	LastActivityAt  string   `json:"lastActivityAt"`
 }
 
+// jobOfferListJSON is the shape returned by GET /api/job-offers: every captured
+// Job Offer, most recently captured first, each with a glance at its most
+// recent Match. Like the article history list, captured bodies (the
+// description) are omitted — the list is an index into the per-offer detail
+// page, which is where the heavy text lives.
+type jobOfferListJSON struct {
+	JobOffers []jobOfferSummaryJSON `json:"jobOffers"`
+}
+
+// jobOfferSummaryJSON is one row of the Job Offer browse list. The captured
+// identity fields always serialize (even when empty, as a stable shape); the
+// match-glance fields are omitted unless a Match has been run, so an unmatched
+// offer is exactly `{..., "matched": false}` — clearly distinguishable from a
+// matched one rather than silently dropping the row.
+type jobOfferSummaryJSON struct {
+	ID          int64  `json:"id"`
+	URL         string `json:"url"`
+	Title       string `json:"title"`
+	Company     string `json:"company"`
+	Location    string `json:"location"`
+	CreatedAt   string `json:"createdAt"`
+	Matched     bool   `json:"matched"`
+	TopVariant  string `json:"topVariant,omitempty"`
+	TopFitLevel string `json:"topFitLevel,omitempty"`
+	MatchedAt   string `json:"matchedAt,omitempty"`
+}
+
 // ArticleHistory handles GET /api/articles. It returns every article that has
 // had at least one Content Generation Request, each summarized and ordered by
 // most recent activity first. The read is live — every request queries the
@@ -139,6 +174,22 @@ func (h *Handler) ContentInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, inboxJSON{Articles: toInboxJSONs(inbox)})
+}
+
+// JobOffers handles GET /api/job-offers. It returns every captured Job Offer,
+// most recently captured first, each carrying a glance at its most recent Match
+// (the top-fit Variant's qualitative fit level) when one has been run. Offers
+// with no Match yet still appear with matched=false — the list browses what's
+// been captured regardless of whether it has been Matched or pursued. The read
+// is live, so newly captured offers and fresh Matches show up without a server
+// restart. An empty list yields {"jobOffers": []}.
+func (h *Handler) JobOffers(w http.ResponseWriter, r *http.Request) {
+	summaries, err := h.view.JobOfferHistory(r.Context())
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, jobOfferListJSON{JobOffers: toJobOfferSummaryJSONs(summaries)})
 }
 
 // ArticleDetail handles GET /api/articles/{id}.
@@ -216,6 +267,28 @@ func toInboxJSONs(in []InboxArticle) []inboxArticleJSON {
 			PendingCount: len(a.Suggestions),
 			Suggestions:  toSuggestionJSONs(a.Suggestions),
 		})
+	}
+	return out
+}
+
+func toJobOfferSummaryJSONs(in []JobOfferSummary) []jobOfferSummaryJSON {
+	out := make([]jobOfferSummaryJSON, 0, len(in))
+	for _, s := range in {
+		row := jobOfferSummaryJSON{
+			ID:        s.Offer.ID,
+			URL:       s.Offer.URL,
+			Title:     s.Offer.Title,
+			Company:   s.Offer.Company,
+			Location:  s.Offer.Location,
+			CreatedAt: formatTime(s.Offer.CreatedAt),
+			Matched:   s.Matched,
+		}
+		if s.Matched {
+			row.TopVariant = s.TopVariant
+			row.TopFitLevel = string(s.TopFitLevel)
+			row.MatchedAt = formatTime(s.MatchedAt)
+		}
+		out = append(out, row)
 	}
 	return out
 }
