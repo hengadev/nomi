@@ -119,6 +119,7 @@ func main() {
 		suggestionModule.Store(),
 		jobOfferModule.Reader(),
 		jobMatchModule.Store(),
+		jobApplicationModule.Store(),
 	)
 
 	mux := http.NewServeMux()

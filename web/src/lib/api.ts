@@ -479,3 +479,200 @@ export function fitLevelLabel(level: FitLevel): string {
 			return 'Weak';
 	}
 }
+
+// --- Job Applications -----------------------------------------------------
+
+/** The real-world progress of a Job Application (CONTEXT.md: Job Application
+ * Status). It starts at 'drafted' when the application is created; the forward
+ * transitions (applied → interviewing → hired | rejected | withdrawn) are a
+ * later issue. The cover letter is editable only while the status is 'drafted'.
+ * Mirrors jobapplication.Status. */
+export type ApplicationStatus =
+	| 'drafted'
+	| 'applied'
+	| 'interviewing'
+	| 'hired'
+	| 'rejected'
+	| 'withdrawn';
+
+/** A Job Application — the commitment record created when the user picks one
+ * Variant out of a Match's ranked candidates. Separate from its Job Offer
+ * (ADR 0003): a Job Offer can exist and be Matched repeatedly without ever
+ * having a Job Application. Carries the drafted Cover Letter, the compiled
+ * resume PDF path, and the Status. Mirrors jobapplication.applicationJSON. */
+export interface JobApplication {
+	id: number;
+	jobOfferId: number;
+	variant: string;
+	coverLetter: string;
+	resumePdfPath: string;
+	status: ApplicationStatus;
+	createdAt: string;
+	updatedAt: string;
+}
+
+/** POST /api/job-offers/{id}/applications — the commitment step. Picking one
+ * Variant creates a new Job Application at the 'drafted' status: Nomi drafts a
+ * cover letter via Ollama and builds the resume PDF via `make <variant>`, then
+ * returns the record. Fit level never blocks this — any Variant a caller names
+ * is usable regardless of how it scored. A draft (excluded) Variant, or an
+ * unknown one, rejects with a clear error and creates nothing. An unknown Job
+ * Offer rejects (404). */
+export async function createJobApplication(
+	jobOfferId: number,
+	variantName: string
+): Promise<JobApplication> {
+	const res = await fetch(`/api/job-offers/${jobOfferId}/applications`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ variantName })
+	});
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to create job application'));
+	}
+	return (await res.json()) as JobApplication;
+}
+
+/** GET /api/job-applications/{id} — returns one Job Application, including its
+ * cover letter text and the resume PDF path. The cover letter is editable only
+ * while status is 'drafted'. Uses the provided `fetch` so it works under
+ * SvelteKit SSR/load. */
+export async function fetchJobApplication(
+	id: string | number,
+	fetchFn: typeof fetch
+): Promise<JobApplication> {
+	const res = await fetchFn(`/api/job-applications/${id}`);
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to load job application'), {
+			cause: { status: res.status }
+		});
+	}
+	return (await res.json()) as JobApplication;
+}
+
+/** One row of the Job Application tracker (GET /api/job-applications): a Job
+ * Application paired with its parent Job Offer's identity (title/company), the
+ * chosen Variant, and the current Status. The heavy text (cover letter, offer
+ * description) is intentionally absent — the tracker is an index into the
+ * per-application detail view. Applications still at 'drafted' are included;
+ * they are real commitments being tracked, not filtered out. Mirrors
+ * query.jobApplicationSummaryJSON. */
+export interface JobApplicationSummary {
+	id: number;
+	jobOfferId: number;
+	variant: string;
+	status: ApplicationStatus;
+	/** The parent Job Offer's title, joined in so the row shows what role it
+	 * targets without a click. */
+	title: string;
+	/** The parent Job Offer's company. */
+	company: string;
+	createdAt: string;
+	/** The application's last-activity timestamp — advanced on every status
+	 * change (and, while still 'drafted', on every cover-letter edit). The
+	 * tracker orders most-recent-activity first. */
+	updatedAt: string;
+}
+
+/** The Job Application tracker response (GET /api/job-applications): every Job
+ * Application, most recently active first, each paired with its parent Job
+ * Offer's identity. The read is live, so newly created applications and status
+ * changes appear without a server restart. */
+export interface JobApplicationTracker {
+	applications: JobApplicationSummary[];
+}
+
+/** GET /api/job-applications — the Job Application tracker (issue 008): every
+ * Job Application, most recently active first, each carrying its parent Job
+ * Offer's identity (title/company), the chosen Variant, and the current Status.
+ * Applications still at 'drafted' are included — they are real commitments
+ * being tracked, not filtered out. Uses the provided `fetch` so it works under
+ * SvelteKit SSR/load. */
+export async function fetchJobApplications(fetchFn: typeof fetch): Promise<JobApplicationTracker> {
+	const res = await fetchFn('/api/job-applications');
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to load applications'), {
+			cause: { status: res.status }
+		});
+	}
+	return (await res.json()) as JobApplicationTracker;
+}
+
+/** PUT /api/job-applications/{id}/cover-letter — overwrites the cover letter
+ * text in place while the Job Application is 'drafted' (same overwrite-in-place
+ * semantics as a Post Suggestion's body edit). Once the status moves past
+ * 'drafted' the wording is locked and this rejects (409). Returns the updated
+ * application. */
+export async function updateCoverLetter(id: number, coverLetter: string): Promise<JobApplication> {
+	const res = await fetch(`/api/job-applications/${id}/cover-letter`, {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ coverLetter })
+	});
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to save cover letter'));
+	}
+	return (await res.json()) as JobApplication;
+}
+
+/** PUT /api/job-applications/{id}/status — applies one forward status
+ * transition. The transition must be legal for the current state (see
+ * applicationNextStatuses): Drafted may only go to Applied; Applied and
+ * Interviewing may each reach Hired/Rejected/Withdrawn directly; a terminal
+ * status (Hired/Rejected/Withdrawn) is locked. An illegal transition — skipping
+ * forward, moving backward, or leaving a terminal status — rejects with a clear
+ * error (409) and changes nothing. Returns the updated application. */
+export async function updateApplicationStatus(
+	id: number,
+	status: ApplicationStatus
+): Promise<JobApplication> {
+	const res = await fetch(`/api/job-applications/${id}/status`, {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ status })
+	});
+	if (!res.ok) {
+		throw new Error(await readError(res, 'Failed to update status'));
+	}
+	return (await res.json()) as JobApplication;
+}
+
+/** A capitalized label for an ApplicationStatus, for display. */
+export function applicationStatusLabel(status: ApplicationStatus): string {
+	switch (status) {
+		case 'drafted':
+			return 'Drafted';
+		case 'applied':
+			return 'Applied';
+		case 'interviewing':
+			return 'Interviewing';
+		case 'hired':
+			return 'Hired';
+		case 'rejected':
+			return 'Rejected';
+		case 'withdrawn':
+			return 'Withdrawn';
+	}
+}
+
+/** The statuses a Job Application in `status` may legally move to next, per the
+ * state machine in CONTEXT.md. This is the single source of truth the Job
+ * Application view's status control uses to show only the valid next statuses
+ * for the current state. Drafted may only go to Applied (the one required
+ * forward step); Applied and Interviewing may each reach any terminal directly
+ * (not every hire involves a tracked Interviewing step); a terminal status
+ * (Hired/Rejected/Withdrawn) yields no next statuses — it is locked. Mirrors
+ * jobapplication.Status.next on the backend; the two must not drift. */
+export function applicationNextStatuses(status: ApplicationStatus): ApplicationStatus[] {
+	switch (status) {
+		case 'drafted':
+			return ['applied'];
+		case 'applied':
+			return ['interviewing', 'hired', 'rejected', 'withdrawn'];
+		case 'interviewing':
+			return ['hired', 'rejected', 'withdrawn'];
+		default:
+			// hired, rejected, withdrawn are terminal.
+			return [];
+	}
+}

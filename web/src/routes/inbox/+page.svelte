@@ -123,6 +123,7 @@
 			<div class="hidden items-center gap-2 sm:flex">
 				<Button.Button variant="outline" size="sm" href="/ideas">Ideas</Button.Button>
 				<Button.Button variant="outline" size="sm" href="/">New request</Button.Button>
+				<Button.Button variant="outline" size="sm" href="/applications">Applications</Button.Button>
 				<Button.Button variant="outline" size="sm" href="/articles">History</Button.Button>
 			</div>
 			<Button.Button

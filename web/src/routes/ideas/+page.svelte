@@ -80,6 +80,7 @@
 		<div class="flex items-center gap-2">
 			<div class="hidden items-center gap-2 sm:flex">
 				<Button.Button variant="outline" size="sm" href="/">New request</Button.Button>
+				<Button.Button variant="outline" size="sm" href="/applications">Applications</Button.Button>
 				<Button.Button variant="outline" size="sm" href="/inbox">Inbox</Button.Button>
 				<Button.Button variant="outline" size="sm" href="/articles">History</Button.Button>
 			</div>

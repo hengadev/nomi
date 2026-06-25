@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { mode, toggleMode } from 'mode-watcher';
 	import { untrack } from 'svelte';
+	import { goto } from '$app/navigation';
 	import Sun from '@lucide/svelte/icons/sun';
 	import Moon from '@lucide/svelte/icons/moon';
 	import Building2 from '@lucide/svelte/icons/building-2';
@@ -9,10 +10,17 @@
 	import Target from '@lucide/svelte/icons/target';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import Check from '@lucide/svelte/icons/check';
 	import * as Button from '$lib/components/ui/button/index.js';
 	import * as Card from '$lib/components/ui/card/index.js';
 	import * as Badge from '$lib/components/ui/badge/index.js';
-	import { runJobMatch, fitLevelLabel, type JobOfferMatch, type FitLevel } from '$lib/api.js';
+	import {
+		runJobMatch,
+		createJobApplication,
+		fitLevelLabel,
+		type JobOfferMatch,
+		type FitLevel
+	} from '$lib/api.js';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -25,6 +33,11 @@
 	let submitting = $state(false);
 	let error = $state<string | null>(null);
 	let expanded = $state<Record<number, boolean>>({});
+	// The Variant currently being committed (drafting its cover letter + building
+	// its resume), by candidate id. Drives the per-row "Use this Variant"
+	// spinner so the user sees which one is in flight. Fit level never blocks
+	// this — any candidate can be chosen regardless of how it scored.
+	let committing = $state<Record<number, boolean>>({});
 
 	// The most recent Match is shown prominently; the rest are collapsed by
 	// default and expandable.
@@ -86,6 +99,22 @@
 			error = err instanceof Error ? err.message : String(err);
 		} finally {
 			submitting = false;
+		}
+	}
+
+	// Committing to a Variant creates the Job Application: Nomi drafts the cover
+	// letter and builds the resume PDF, then navigates to the application view.
+	// Fit level is never consulted — a Weak fit is as usable as a Strong one.
+	async function onUseVariant(variant: string, candidateId: number) {
+		error = null;
+		committing = { ...committing, [candidateId]: true };
+		try {
+			const application = await createJobApplication(data.offer.id, variant);
+			await goto(`/applications/${application.id}`);
+		} catch (err) {
+			error = err instanceof Error ? err.message : String(err);
+		} finally {
+			committing = { ...committing, [candidateId]: false };
 		}
 	}
 </script>
@@ -207,6 +236,20 @@
 								<Badge.Root variant={fitVariant(c.fitLevel)}>{fitLevelLabel(c.fitLevel)}</Badge.Root>
 							</div>
 							<p class="text-muted-foreground text-sm leading-relaxed">{c.rationale}</p>
+							<div class="flex justify-end pt-0.5">
+								<Button.Button
+									size="sm"
+									variant="secondary"
+									disabled={submitting || committing[c.id]}
+									onclick={() => onUseVariant(c.variant, c.id)}
+								>
+									{#if committing[c.id]}
+										<LoaderCircle class="size-4 animate-spin" /> Drafting…
+									{:else}
+										<Check class="size-4" /> Use this variant
+									{/if}
+								</Button.Button>
+							</div>
 						</div>
 					{/each}
 				</Card.Content>
@@ -255,6 +298,20 @@
 												</Badge.Root>
 											</div>
 											<p class="text-muted-foreground text-sm leading-relaxed">{c.rationale}</p>
+											<div class="flex justify-end pt-0.5">
+												<Button.Button
+													size="sm"
+													variant="secondary"
+													disabled={submitting || committing[c.id]}
+													onclick={() => onUseVariant(c.variant, c.id)}
+												>
+													{#if committing[c.id]}
+														<LoaderCircle class="size-4 animate-spin" /> Drafting…
+													{:else}
+														<Check class="size-4" /> Use this variant
+													{/if}
+												</Button.Button>
+											</div>
 										</div>
 									{/each}
 								</Card.Content>

@@ -15,6 +15,7 @@ import (
 
 	"nomi/internal/article"
 	"nomi/internal/generation"
+	"nomi/internal/jobapplication"
 	"nomi/internal/jobmatch"
 	"nomi/internal/joboffer"
 	"nomi/internal/shared/platform"
@@ -71,6 +72,24 @@ type JobOfferSummary struct {
 	MatchedAt time.Time
 }
 
+// JobApplicationSummary is one row of the Job Application tracker (issue 008):
+// a Job Application paired with its parent Job Offer's identity, so the
+// cross-offer worklist shows what role and company each application targets
+// without a click into the detail view. Per CONTEXT.md a Job Application is a
+// separate record from its Job Offer, so the join lives here in the view layer
+// (the composition-of-readers seam) rather than in either module — exactly as
+// JobOfferHistory joins each offer to its most recent Match.
+//
+// The Application carries the chosen Variant and the current Status (which the
+// detail view renders and advances); the Offer carries only the identity fields
+// the list needs at a glance (title/company). Applications still at Drafted are
+// included — they are real commitments being tracked, not filtered out (contrast
+// with the Content Inbox, which drops articles with no pending work).
+type JobApplicationSummary struct {
+	Application jobapplication.JobApplication
+	Offer       joboffer.JobOffer
+}
+
 // RequestWithSuggestions pairs a request with the suggestions it produced.
 type RequestWithSuggestions struct {
 	Request     generation.ContentGenerationRequest
@@ -95,20 +114,24 @@ type View struct {
 	suggestions suggestion.Store
 	offers      joboffer.Reader
 	matches     jobmatch.Store
+	apps        jobapplication.Store
 }
 
 // New builds a View from each module's reader interface. The article, request,
 // and suggestion readers back the content-suggestion views (ArticleHistory,
 // ArticleDetail, ContentInbox); the job-offer reader and job-match store back
 // the Job Offer browse list (issue 007), which joins each offer to its most
-// recent Match. Each module is passed by interface, never by internals, so the
-// dependency direction stays one-way into this package.
+// recent Match; the job-application store back the Job Application tracker
+// (issue 008), which pairs each application with its parent Job Offer. Each
+// module is passed by interface, never by internals, so the dependency
+// direction stays one-way into this package.
 func New(
 	articles article.Reader,
 	requests generation.RequestStore,
 	suggestions suggestion.Store,
 	offers joboffer.Reader,
 	matches jobmatch.Store,
+	apps jobapplication.Store,
 ) *View {
 	return &View{
 		articles:    articles,
@@ -116,6 +139,7 @@ func New(
 		suggestions: suggestions,
 		offers:      offers,
 		matches:     matches,
+		apps:        apps,
 	}
 }
 
@@ -316,6 +340,47 @@ func (v *View) JobOfferHistory(ctx context.Context) ([]JobOfferSummary, error) {
 		}
 
 		out = append(out, summary)
+	}
+	return out, nil
+}
+
+// JobApplications builds the Job Application tracker (issue 008): every Job
+// Application, most recently active first, each paired with its parent Job
+// Offer's identity (title/company) so the cross-offer worklist shows what each
+// application targets at a glance and links into the application's detail view.
+//
+// It is the dual of JobOfferHistory over the same composition-of-readers seam:
+// one ListAll over the application store (the index entry point, already
+// ordered most-recent-activity-first by updated_at), then a per-application
+// fan-out over the job-offer reader to attach the parent offer. The two views
+// never import each other's module internals — jobapplication and joboffer are
+// siblings, joined only here — exactly the placement CONTEXT.md's separate-
+// records decision (ADR 0003) calls for.
+//
+// Per the issue's defining scoping rule, applications still at Drafted are
+// included: they are real commitments being tracked (the user picked a Variant
+// and started drafting), not filtered out like the Content Inbox drops articles
+// with no pending work. Nothing is ever deleted and job_applications.job_offer_id
+// is a foreign key into job_offers, so every application's parent offer must
+// resolve; if one ever does not, the view fails loudly rather than silently
+// dropping a row.
+func (v *View) JobApplications(ctx context.Context) ([]JobApplicationSummary, error) {
+	apps, err := v.apps.ListAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]JobApplicationSummary, 0, len(apps))
+	for _, app := range apps {
+		offer, err := v.offers.GetByID(ctx, app.JobOfferID)
+		if err != nil {
+			// job_applications.job_offer_id is a foreign key into job_offers and
+			// nothing is ever deleted, so every application's offer must resolve.
+			// Fail loudly rather than dropping a row — same invariant the other
+			// cross-module joins rely on.
+			return nil, err
+		}
+		out = append(out, JobApplicationSummary{Application: app, Offer: offer})
 	}
 	return out, nil
 }

@@ -5,10 +5,12 @@
 	import Inbox from '@lucide/svelte/icons/inbox';
 	import History from '@lucide/svelte/icons/history';
 	import Briefcase from '@lucide/svelte/icons/briefcase';
+	import ClipboardList from '@lucide/svelte/icons/clipboard-list';
 
 	const tabs = [
 		{ href: '/', label: 'New', icon: SquarePen },
 		{ href: '/jobs', label: 'Jobs', icon: Briefcase },
+		{ href: '/applications', label: 'Applications', icon: ClipboardList },
 		{ href: '/ideas', label: 'Ideas', icon: Lightbulb },
 		{ href: '/inbox', label: 'Inbox', icon: Inbox },
 		{ href: '/articles', label: 'History', icon: History }

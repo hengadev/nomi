@@ -35,6 +35,15 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// method-scoped pattern is disjoint from that detail route and from the
 	// joboffer handler's POST /api/job-offers, so all three coexist on one mux.
 	mux.HandleFunc("GET /api/job-offers", h.JobOffers)
+	// The Job Application tracker collection (issue 008) likewise lives here:
+	// each row pairs a Job Application with its parent Job Offer's identity (a
+	// joboffer concern). The per-application detail route GET
+	// /api/job-applications/{id} (issues 005/006) stays on the jobapplication
+	// handler; only the collection is here. The method-scoped pattern is disjoint
+	// from that detail route and from the jobapplication handler's
+	// PUT routes, so they coexist on one mux — exactly as GET /api/job-offers
+	// coexists with GET /api/job-offers/{id}.
+	mux.HandleFunc("GET /api/job-applications", h.JobApplications)
 }
 
 // articleDetailJSON is the nested JSON shape returned by GET /api/articles/{id}:
@@ -145,6 +154,33 @@ type jobOfferSummaryJSON struct {
 	MatchedAt   string `json:"matchedAt,omitempty"`
 }
 
+// jobApplicationListJSON is the shape returned by GET /api/job-applications:
+// every Job Application, most recently active first, each paired with its
+// parent Job Offer's identity. Like the other list responses, the heavy text
+// (the cover letter, the offer description) is omitted — the tracker is an
+// index into the per-application detail view, which is where that text lives.
+type jobApplicationListJSON struct {
+	Applications []jobApplicationSummaryJSON `json:"applications"`
+}
+
+// jobApplicationSummaryJSON is one row of the Job Application tracker. The
+// application's identity and progress (id, variant, status, timestamps) always
+// serialize, plus the parent Job Offer's title/company so the row shows what
+// role and company it targets without a click. The id is the link target into
+// the application's detail view; jobOfferId supports a cross-link back to the
+// Job Offer. Every field always serializes (no omitempty) so a stable shape the
+// frontend can render without null checks — mirroring jobOfferJSON's choice.
+type jobApplicationSummaryJSON struct {
+	ID         int64  `json:"id"`
+	JobOfferID int64  `json:"jobOfferId"`
+	Variant    string `json:"variant"`
+	Status     string `json:"status"`
+	Title      string `json:"title"`
+	Company    string `json:"company"`
+	CreatedAt  string `json:"createdAt"`
+	UpdatedAt  string `json:"updatedAt"`
+}
+
 // ArticleHistory handles GET /api/articles. It returns every article that has
 // had at least one Content Generation Request, each summarized and ordered by
 // most recent activity first. The read is live — every request queries the
@@ -190,6 +226,22 @@ func (h *Handler) JobOffers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, jobOfferListJSON{JobOffers: toJobOfferSummaryJSONs(summaries)})
+}
+
+// JobApplications handles GET /api/job-applications. It returns every Job
+// Application, most recently active first, each carrying its parent Job Offer's
+// identity (title/company), the chosen Variant, and the current Status — the
+// cross-offer worklist the tracker renders. Applications still at Drafted are
+// included; they are real commitments being tracked. The read is live, so newly
+// created applications and status changes show up without a server restart. An
+// empty list yields {"applications": []}.
+func (h *Handler) JobApplications(w http.ResponseWriter, r *http.Request) {
+	summaries, err := h.view.JobApplications(r.Context())
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, jobApplicationListJSON{Applications: toJobApplicationSummaryJSONs(summaries)})
 }
 
 // ArticleDetail handles GET /api/articles/{id}.
@@ -289,6 +341,23 @@ func toJobOfferSummaryJSONs(in []JobOfferSummary) []jobOfferSummaryJSON {
 			row.MatchedAt = formatTime(s.MatchedAt)
 		}
 		out = append(out, row)
+	}
+	return out
+}
+
+func toJobApplicationSummaryJSONs(in []JobApplicationSummary) []jobApplicationSummaryJSON {
+	out := make([]jobApplicationSummaryJSON, 0, len(in))
+	for _, s := range in {
+		out = append(out, jobApplicationSummaryJSON{
+			ID:         s.Application.ID,
+			JobOfferID: s.Application.JobOfferID,
+			Variant:    s.Application.Variant,
+			Status:     string(s.Application.Status),
+			Title:      s.Offer.Title,
+			Company:    s.Offer.Company,
+			CreatedAt:  formatTime(s.Application.CreatedAt),
+			UpdatedAt:  formatTime(s.Application.UpdatedAt),
+		})
 	}
 	return out
 }
