@@ -22,6 +22,7 @@ import (
 	"nomi/internal/article"
 	"nomi/internal/generation"
 	"nomi/internal/inspiration"
+	"nomi/internal/jobmatch"
 	"nomi/internal/joboffer"
 	"nomi/internal/query"
 	"nomi/internal/resumevariants"
@@ -84,6 +85,18 @@ func main() {
 	}
 	jobOfferExtractor := joboffer.NewHTTPExtractor(cfg.OllamaHost, cfg.OllamaModel)
 	jobOfferModule := joboffer.New(database, brightData, jobOfferExtractor)
+	// Job Offer Match (issue 004) ranks a Job Offer against every resume-variants
+	// Variant in one Ollama structured-output call, persisting a Match record
+	// (Strong/Moderate/Weak per Variant, never a score). It depends on the job
+	// offer and resume-variants Readers by interface — never their internals —
+	// and reuses the same Ollama host/model the other modules share. A re-Match
+	// creates a new record; earlier Matches are kept.
+	jobMatchModule := jobmatch.New(
+		database,
+		jobOfferModule.Reader(),
+		resumeVariantsModule.Reader(),
+		jobmatch.NewHTTPClient(cfg.OllamaHost, cfg.OllamaModel),
+	)
 	view := query.New(
 		articleModule.Reader(),
 		generationModule.RequestReader(),
@@ -98,6 +111,7 @@ func main() {
 	suggestion.NewHandler(suggestionModule.Store()).Register(mux)
 	resumevariants.NewHandler(resumeVariantsModule.Service()).Register(mux)
 	joboffer.NewHandler(jobOfferModule.Service()).Register(mux)
+	jobmatch.NewHandler(jobMatchModule.Service()).Register(mux)
 
 	server := &http.Server{
 		Addr:              cfg.ServerAddr,

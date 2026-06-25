@@ -78,3 +78,43 @@ CREATE TABLE IF NOT EXISTS job_offers (
     created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Job Offer Matches: one Job Offer Match run (CONTEXT.md) for one Job Offer — a
+-- single Ollama structured-output call that ranked every eligible
+-- resume-variants Variant against the offer's requirements. A Job Offer can be
+-- re-matched at any time, and each Match is its own record: old ones are kept,
+-- not deleted or overwritten, exactly like Content Generation Request
+-- regenerations (see CONTEXT.md). The ranked Candidates live in the child
+-- table below; this row is just the run's identity + timestamp. Nothing here is
+-- ever deleted (the same nothing-is-deleted invariant the rest of the schema
+-- holds).
+CREATE TABLE IF NOT EXISTS job_offer_matches (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_offer_id INTEGER NOT NULL,
+    created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (job_offer_id) REFERENCES job_offers(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_offer_matches_job_offer_id
+    ON job_offer_matches(job_offer_id);
+
+-- Job Offer Match Candidates: one entry in a Match's ranked list — one Variant's
+-- qualitative fit against the Job Offer. fit_level is one of strong/moderate/
+-- weak (never a numeric score — fit is qualitative by design, per CONTEXT.md);
+-- rank is the 1-based position in the order the model returned (best-fit first),
+-- preserved verbatim rather than re-derived. variant is the resume-variants
+-- project name. rationale is the model's short written justification. Rows are
+-- immutable after the Match that created them, so there is no update path.
+CREATE TABLE IF NOT EXISTS job_offer_match_candidates (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id   INTEGER NOT NULL,
+    rank       INTEGER NOT NULL,
+    variant    TEXT    NOT NULL,
+    fit_level  TEXT    NOT NULL, -- strong | moderate | weak
+    rationale  TEXT    NOT NULL DEFAULT '',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (match_id) REFERENCES job_offer_matches(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_offer_match_candidates_match_id
+    ON job_offer_match_candidates(match_id);
+
