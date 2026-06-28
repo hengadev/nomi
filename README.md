@@ -1,21 +1,13 @@
 # Nomi
 
-Nomi is an AI companion application designed to support natural, ongoing interaction between users and an intelligent conversational agent.
+Nomi is a single-user, local-first personal companion app. It exists to help one person with two workflows.
 
 ## Overview
 
-This application provides a space where users can engage with an AI-based companion. The companion is intended to adapt over time through interaction, offering responses that aim to be contextual, helpful, and conversational.
+- **Content Suggestion** — turns published blog articles into LinkedIn/X post candidates and proposes topics to write about next. The user reviews and approves everything; Nomi never publishes anything.
+- **Job Application** — scouts job postings, matches them against the user's resume variants, drafts cover letters, and tracks each application through to a real-world outcome.
 
-## Features
-
-- Conversational AI interaction  
-- Continuous user engagement  
-- Lightweight and responsive interface  
-- Designed for evolving, personalized dialogue
-
-## Purpose
-
-The goal of Nomi is to explore what it means to interact with an AI companion in a simple and accessible way. It focuses on conversation as the primary interface.
+Nomi runs locally and does not act on the user's behalf. It prepares material; the user decides and acts.
 
 ## Status
 
